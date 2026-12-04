@@ -76,7 +76,7 @@ button:disabled { cursor: default; opacity: .48; }
 }
 .workspace-nav button[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--ink); }
 .workspace-nav button:hover { color: var(--ink); }
-.settings-button { justify-self: end; gap: 7px; font-size: .8125rem; }
+.settings-button { grid-column: -2; justify-self: end; gap: 7px; font-size: .8125rem; }
 .settings-button svg { width: 17px; height: 17px; }
 
 .main-content {
@@ -309,6 +309,7 @@ button:disabled { cursor: default; opacity: .48; }
   :root { --gutter: 16px; }
   .masthead { grid-template-columns: 1fr auto; min-height: 49px; gap: 8px; padding-inline: var(--gutter); }
   .brand, .settings-button span { display: none; }
+  .app-shell--onboarding .brand { display: block; }
   .settings-button { min-width: 40px; min-height: 42px; margin-right: -5px; }
   .workspace-nav { gap: 16px; }
   .workspace-nav button { padding-inline: 3px; }
@@ -352,7 +353,11 @@ button:disabled { cursor: default; opacity: .48; }
 .webdav-settings details p, .webdav-settings details label { margin-top: 7px; }
 .storage-report { margin-top: 8px; }
 
-.storage-onboarding { max-width: 32rem; margin-block: clamp(1rem, 10dvh, 5rem) 2rem; }
+.storage-onboarding { width: min(100%, 32rem); margin: clamp(1rem, 10dvh, 5rem) auto 2rem; }
+@media (width > 620px) {
+  .app-shell--onboarding .main-content { justify-content: center; padding-block: 24px; }
+  .storage-onboarding { margin-block: 0; }
+}
 .storage-onboarding h1 { font: 600 clamp(1.55rem, 4vw, 2.1rem)/1.2 Georgia, "Times New Roman", serif; letter-spacing: -.035em; }
 .storage-onboarding > p { margin-top: .6rem; color: var(--muted); }
 .storage-choices { margin-block: 1.5rem; border-block: 1px solid var(--border); }

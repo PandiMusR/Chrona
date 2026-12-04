@@ -4,9 +4,30 @@ import { mockDrive } from '../fixtures/drive'
 test('offers all three storage choices and starts Local in one click', async ({ page }) => {
   await page.goto('/')
   const picker = page.getByRole('region', { name: 'Where should your notes live?' })
+  await expect(picker).toBeVisible()
+  const desktop = await page.locator('.app-shell').evaluate((shell) => {
+    const bounds = (selector: string) => shell.querySelector(selector)!.getBoundingClientRect()
+    const { top, bottom } = bounds('main')
+    const onboarding = bounds('.storage-onboarding')
+    return {
+      horizontalOffset: Math.abs(onboarding.left + onboarding.width / 2 - innerWidth / 2),
+      verticalOffset: Math.abs(onboarding.top + onboarding.height / 2 - (top + bottom) / 2),
+      leftInset: bounds('.brand').left,
+      rightInset: innerWidth - bounds('.settings-button').right,
+    }
+  })
+  expect(desktop.horizontalOffset).toBeLessThan(1)
+  expect(desktop.verticalOffset).toBeLessThan(1)
+  expect(Math.abs(desktop.leftInset - desktop.rightInset)).toBeLessThan(1)
+  await expect(page.getByRole('navigation', { name: 'Workspaces' })).toBeHidden()
   await expect(picker.getByText('Local (Offline)', { exact: true })).toBeVisible()
   await expect(picker.getByRole('button', { name: 'Set up WebDAV' })).toBeVisible()
   await expect(picker.getByRole('button', { name: 'Set up Google Drive' })).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobileBrand = (await page.getByText('Chrona', { exact: true }).boundingBox())!
+  const mobileSettings = (await page.getByRole('button', { name: 'Settings' }).boundingBox())!
+  expect(mobileBrand.x).toBeLessThan(24)
+  expect(mobileSettings.x + mobileSettings.width).toBeGreaterThan(366)
   await picker.getByRole('button', { name: 'Start with Local' }).click()
   await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toBeVisible()
   await page.reload()

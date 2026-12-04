@@ -1,17 +1,25 @@
 import { Hono } from 'hono'
-import { basicAuth } from 'hono/basic-auth'
 import { HTTPException } from 'hono/http-exception'
 import { serveStatic } from '@hono/node-server/serve-static'
-import type { ProxyConfig } from './config.js'
+import type { IngressConfig, ProxyConfig } from './config.js'
+import { mountIngress } from './ingress.js'
 import { createProxy } from './proxy.js'
 import { createUpstream } from './upstream.js'
 import type { SendUpstream } from './upstream.js'
 
-export function createApp(config?: ProxyConfig, options: { staticRoot?: string; send?: SendUpstream; googleClientId?: string } = {}) {
+interface AppOptions {
+  staticRoot?: string
+  send?: SendUpstream
+  googleClientId?: string
+  ingress?: IngressConfig
+}
+
+export function createApp(config?: ProxyConfig, options: AppOptions = {}) {
   const app = new Hono()
+  const ingress = config?.ingress ?? options.ingress
+  if (ingress) mountIngress(app, ingress)
 
   if (config) {
-    app.use('*', basicAuth(config.ingress))
     app.get('/api/webdav-targets', (c) => {
       c.header('Cache-Control', 'no-store')
       return c.json([...config.targets.values()].map(({ id, label, baseUrl, root }) => ({ id, label, baseUrl, root })))
@@ -21,7 +29,7 @@ export function createApp(config?: ProxyConfig, options: { staticRoot?: string; 
   }
   app.get('/api/config', (c) => {
     c.header('Cache-Control', 'no-store')
-    return c.json({ googleClientId: options.googleClientId?.trim() || '' })
+    return c.json({ googleClientId: options.googleClientId?.trim() || '', ...(ingress && { ingressSignIn: true }) })
   })
   app.all('/api/*', (c) => c.body(null, 404, { 'Cache-Control': 'no-store' }))
 
@@ -30,7 +38,8 @@ export function createApp(config?: ProxyConfig, options: { staticRoot?: string; 
     root,
     onFound(path, c) {
       c.header('X-Content-Type-Options', 'nosniff')
-      c.header('Cache-Control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+      c.header('Cache-Control', ingress ? 'private, no-store' :
+        path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
     },
   }))
   // Chrona has a single entry URL. Missing assets and API paths retain their 404.

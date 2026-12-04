@@ -52,6 +52,10 @@ docker compose up --build
 
 Open `http://localhost:8080`. By default, the server binds to loopback and leaves the WebDAV proxy disabled. Put Chrona behind HTTPS for installation from another device.
 
+### Require sign-in
+
+Set `CHRONA_INGRESS_USERNAME`, `CHRONA_INGRESS_PASSWORD` (at least 16 characters), and the exact `CHRONA_PUBLIC_ORIGIN` from [`.env.example`](.env.example). Chrona shows its own sign-in page and adds **Sign out** to Settings. Sessions last up to 12 hours and end when the server restarts. With sign-in enabled, opening Chrona requires a connection to the host. Local notes and backups remain in browser storage.
+
 ### Nextcloud through the WebDAV proxy
 
 Copy [`.env.example`](.env.example) to `.env` and fill in the Nextcloud example. Set the exact public origin, configure HTTPS ingress, and choose a dedicated Chrona ingress username and password. The ingress login protects access to the proxy and the hosted app.

@@ -40,7 +40,7 @@ export default defineConfig({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
-        navigateFallbackDenylist: [/\/api\//],
+        navigateFallbackDenylist: [/\/api\//, /\/(?:login|logout)(?:\?|$)/],
         globPatterns: ['**/*.{js,css,html,png,webmanifest,wasm}'],
         globIgnores: ['**/pdf-preview-*.js', '**/pdf.worker.min-*.mjs', '**/pdf.min-*.js'],
         runtimeCaching: [{

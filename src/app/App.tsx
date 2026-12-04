@@ -216,10 +216,20 @@ export function App() {
   const [files, setFiles] = useState(localFiles)
   const [storageReady, setStorageReady] = useState(false)
   const [onboarding, setOnboarding] = useState<'choose' | 'reconnect'>()
+  const [ingressSignIn, setIngressSignIn] = useState(false)
   const sessions = useRef(new Map<StoragePath, NoteSession>())
   const pwa = usePwa()
   const active = open?.selection === selection ? open : undefined
   const driveStatus = useSyncExternalStore(drive?.auth.subscribe ?? noAuthSubscription, drive?.auth.snapshot ?? disconnected)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch(new URL('api/config', document.baseURI), { cache: 'no-store', signal: controller.signal })
+      .then((response) => response.ok ? response.json() as Promise<{ ingressSignIn?: unknown }> : undefined)
+      .then((config) => { if (!controller.signal.aborted) setIngressSignIn(config?.ingressSignIn === true) })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -315,10 +325,14 @@ export function App() {
     setPreferences(value)
   }
 
-  async function flushBeforeSwitch() {
+  async function flushDrafts() {
     const pending = [...sessions.current.values()]
     await Promise.all(pending.map((session) => session.flush()))
-    if (pending.some((session) => session.unsaved)) {
+    return pending.every((session) => !session.unsaved)
+  }
+
+  async function flushBeforeSwitch() {
+    if (!await flushDrafts()) {
       throw new Error('Resolve unsaved notes before switching storage.')
     }
   }
@@ -390,7 +404,14 @@ export function App() {
     setSettings(true)
   }
 
-  return <div className="app-shell">
+  async function signOutOfChrona() {
+    if (!await flushDrafts()) throw new Error('Resolve unsaved notes before signing out.')
+    const response = await fetch(new URL('logout', document.baseURI), { method: 'POST', redirect: 'error' })
+    if (!response.ok) throw new Error('Could not sign out of Chrona.')
+    window.location.replace(new URL('login', document.baseURI))
+  }
+
+  return <div className={onboarding ? 'app-shell app-shell--onboarding' : 'app-shell'}>
     <header className="masthead">
       <div className="brand">Chrona</div>
       <nav className="workspace-nav" aria-label="Workspaces" hidden={!!onboarding}>
@@ -418,8 +439,7 @@ export function App() {
       {pwa.updateReady && <div className="update-bar" role="status">
         <span>{updateError || 'An app update is ready.'}</span>
         <button className="button" onClick={async () => {
-          await Promise.all([...sessions.current.values()].map((session) => session.flush()))
-          if ([...sessions.current.values()].some((session) => session.unsaved)) {
+          if (!await flushDrafts()) {
             setUpdateError('Resolve unsaved notes before updating.')
             return
           }
@@ -458,7 +478,8 @@ export function App() {
           drive?.auth.signOut()
           setDriveError('')
         }}
-        onRestore={() => { if (!connection && !drive) setRefresh((count) => count + 1) }} requestInstall={pwa.requestInstall} />
+        onRestore={() => { if (!connection && !drive) setRefresh((count) => count + 1) }} requestInstall={pwa.requestInstall}
+        onChronaSignOut={ingressSignIn ? signOutOfChrona : undefined} />
     </Suspense>}
   </div>
 }

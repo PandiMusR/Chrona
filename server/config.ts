@@ -8,9 +8,15 @@ export interface ProxyTarget extends PublicProxyTarget {
   privateCidrs: readonly [ipaddr.IPv4 | ipaddr.IPv6, number][]
 }
 
+export interface IngressConfig {
+  origin: string
+  username: string
+  password: string
+}
+
 export interface ProxyConfig {
   origin: string
-  ingress: { username: string; password: string }
+  ingress: IngressConfig
   targets: ReadonlyMap<string, ProxyTarget>
   maxFileBytes: number
   timeoutMs: number
@@ -49,6 +55,22 @@ function targetConfig(value: unknown): ProxyTarget {
   }
 }
 
+export function loadIngressConfig(env: NodeJS.ProcessEnv): IngressConfig | undefined {
+  const username = env.CHRONA_INGRESS_USERNAME
+  const password = env.CHRONA_INGRESS_PASSWORD
+  if (!username && !password) return undefined
+  if (!username?.trim() || !password || password.length < 16) {
+    throw new Error('Set a Chrona ingress username and a password of at least 16 characters.')
+  }
+  const origin = new URL(env.CHRONA_PUBLIC_ORIGIN || 'http://localhost:8080')
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)
+  if ((origin.protocol !== 'https:' && !(local && origin.protocol === 'http:')) ||
+    origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
+    throw new Error('CHRONA_PUBLIC_ORIGIN must be an HTTPS origin or a loopback HTTP origin.')
+  }
+  return { origin: origin.origin, username, password }
+}
+
 export function loadProxyConfig(env: NodeJS.ProcessEnv): ProxyConfig | undefined {
   if (!env.CHRONA_PROXY_TARGETS?.trim()) return undefined
   const parsed: unknown = JSON.parse(env.CHRONA_PROXY_TARGETS)
@@ -61,19 +83,10 @@ export function loadProxyConfig(env: NodeJS.ProcessEnv): ProxyConfig | undefined
     targets.set(target.id, target)
   }
 
-  const username = env.CHRONA_INGRESS_USERNAME
-  const password = env.CHRONA_INGRESS_PASSWORD
-  if (!username || username.includes(':') || !password || password.length < 16) {
-    throw new Error('Set a proxy ingress username and a password of at least 16 characters.')
-  }
-  const origin = new URL(env.CHRONA_PUBLIC_ORIGIN ?? 'http://localhost:8080')
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)
-  if ((origin.protocol !== 'https:' && !(local && origin.protocol === 'http:')) ||
-    origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
-    throw new Error('CHRONA_PUBLIC_ORIGIN must be an HTTPS origin or a loopback HTTP origin.')
-  }
+  const ingress = loadIngressConfig(env)
+  if (!ingress) throw new Error('Configure the Chrona ingress login before enabling the WebDAV proxy.')
   return {
-    origin: origin.origin, ingress: { username, password }, targets,
+    origin: ingress.origin, ingress, targets,
     maxFileBytes: numberSetting(env, 'CHRONA_PROXY_MAX_FILE_BYTES', 64 * 1024 * 1024, 1024, 1024 ** 3),
     timeoutMs: numberSetting(env, 'CHRONA_PROXY_TIMEOUT_MS', 30_000, 100, 30_000),
     requestsPerMinute: numberSetting(env, 'CHRONA_PROXY_REQUESTS_PER_MINUTE', 180, 1, 10_000),

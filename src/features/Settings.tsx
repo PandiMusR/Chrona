@@ -28,6 +28,7 @@ interface Props {
   driveStatus: DriveAuthStatus
   onDriveSignIn(preferences: DrivePreferences, clientId: string): Promise<void>
   onDriveSignOut(): void
+  onChronaSignOut?(): Promise<void>
   onConnect(connection?: WebDAVConnection): Promise<void>
   onForget(): Promise<void>
   onRestore(): void
@@ -36,7 +37,7 @@ interface Props {
 
 export default function Settings({ onClose, preferences, onPreferences, theme, onTheme, online, local,
   connection, initialMode, drivePreferences, driveStatus, onDriveSignIn, onDriveSignOut,
-  onConnect, onForget, onRestore, requestInstall }: Props) {
+  onConnect, onForget, onRestore, requestInstall, onChronaSignOut }: Props) {
   const [locale, setLocale] = useState(preferences.locale)
   const [timeZone, setTimeZone] = useState(preferences.timeZone)
   const [persistence, setPersistence] = useState<Persistence>('unknown')
@@ -130,6 +131,10 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
       </form>
     </section>
     {!initialMode && workspace}
+    {onChronaSignOut && <section className="settings-section">
+      <h3>Chrona session</h3>
+      <button className="button" disabled={busy} onClick={() => void handle(onChronaSignOut)}>Sign out</button>
+    </section>}
     <section className="settings-section">
       <h3>{remote ? 'Local ZIP backup' : 'ZIP backup'}</h3>
       <div className="button-row">
