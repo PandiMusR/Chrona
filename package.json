@@ -1,0 +1,57 @@
+{
+  "name": "chrona",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.19.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build && tsc -p tsconfig.server.json",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:browser": "npm run build && playwright test",
+    "start": "node server-build/server/main.js"
+  },
+  "dependencies": {
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@hono/node-server": "2.1.11",
+    "@lezer/highlight": "1.2.5",
+    "@zip.js/zip.js": "2.25.1",
+    "codemirror": "6.0.2",
+    "hono": "4.13.23",
+    "idb": "8.0.4",
+    "ipaddr.js": "2.5.0",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "saxes": "6.0.0",
+    "undici": "8.14.1",
+    "unified": "11.0.5",
+    "workbox-window": "7.4.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/mdast": "4.0.4",
+    "@types/node": "22.20.7",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "fake-indexeddb": "6.2.6",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2",
+    "workbox-build": "7.4.1"
+  }
+}

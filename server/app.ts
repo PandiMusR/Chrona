@@ -1,0 +1,37 @@
+import { Hono } from 'hono'
+import { basicAuth } from 'hono/basic-auth'
+import { HTTPException } from 'hono/http-exception'
+import { serveStatic } from '@hono/node-server/serve-static'
+import type { ProxyConfig } from './config.js'
+import { createProxy } from './proxy.js'
+import { createUpstream } from './upstream.js'
+import type { SendUpstream } from './upstream.js'
+
+export function createApp(config?: ProxyConfig, options: { staticRoot?: string; send?: SendUpstream } = {}) {
+  const app = new Hono()
+
+  if (config) {
+    app.use('*', basicAuth(config.ingress))
+    app.get('/api/webdav-targets', (c) => {
+      c.header('Cache-Control', 'no-store')
+      return c.json([...config.targets.values()].map(({ id, label, baseUrl, root }) => ({ id, label, baseUrl, root })))
+    })
+    const proxy = createProxy(config, options.send ?? createUpstream())
+    app.all('/api/webdav-proxy', (c) => proxy(c.req.raw))
+  }
+  app.all('/api/*', (c) => c.body(null, 404, { 'Cache-Control': 'no-store' }))
+
+  const root = options.staticRoot ?? './dist'
+  app.use('*', serveStatic({
+    root,
+    onFound(path, c) {
+      c.header('X-Content-Type-Options', 'nosniff')
+      c.header('Cache-Control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+    },
+  }))
+  // Chrona has a single entry URL. Missing assets and API paths retain their 404.
+  app.get('/', serveStatic({ root, path: './index.html' }))
+  app.onError((error, c) => error instanceof HTTPException ? error.getResponse() :
+    c.text('Chrona could not complete the request.', 500))
+  return app
+}

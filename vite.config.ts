@@ -1,0 +1,58 @@
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwind from '@tailwindcss/vite'
+import { VitePWA } from 'vite-plugin-pwa'
+
+export default defineConfig({
+  base: './',
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'codemirror-core', test: /[\\/]@codemirror[\\/](?:view|state)[\\/]/ }],
+        },
+      },
+    },
+  },
+  plugins: [
+    react(),
+    tailwind(),
+    VitePWA({
+      registerType: 'prompt',
+      injectRegister: false,
+      manifest: {
+        name: 'Chrona',
+        short_name: 'Chrona',
+        description: 'Private diary and daily progress notes.',
+        id: './',
+        start_url: './',
+        scope: './',
+        display: 'standalone',
+        theme_color: '#FAF9F6',
+        background_color: '#FAF9F6',
+        icons: [
+          { src: 'chrona-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'chrona-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'chrona-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      },
+      workbox: {
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
+        navigateFallback: 'index.html',
+        navigateFallbackDenylist: [/\/api\//],
+        globPatterns: ['**/*.{js,css,html,png,webmanifest,wasm}'],
+        globIgnores: ['**/pdf-preview-*.js', '**/pdf.worker.min-*.mjs', '**/pdf.min-*.js'],
+        runtimeCaching: [{
+          urlPattern: /\/assets\/(?:pdf-preview-|pdf\.worker\.min-|pdf\.min-).+\.(?:js|mjs)$/,
+          handler: 'CacheFirst',
+          options: {
+            cacheName: 'chrona-pdf-assets',
+            expiration: { maxEntries: 8, maxAgeSeconds: 30 * 24 * 60 * 60 },
+            cacheableResponse: { statuses: [200] },
+          },
+        }],
+      },
+    }),
+  ],
+})

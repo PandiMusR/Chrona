@@ -1,0 +1,235 @@
+import { readFile } from 'node:fs/promises'
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+
+const fixedTime = new Date('2026-12-04T16:02:00Z')
+const date = '2026-12-04'
+const original = await readFile(new URL('../../public/chrona-192.png', import.meta.url))
+
+function editor(page: Page) {
+  return page.getByRole('textbox', { name: 'Markdown editor' })
+}
+
+async function openToday(page: Page) {
+  await page.clock.setFixedTime(fixedTime)
+  await page.goto('/')
+  await expect(editor(page)).toBeVisible()
+}
+
+async function waitForOfflineSupport(page: Page) {
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true)
+}
+
+test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP', async ({ page, browser }) => {
+  await openToday(page)
+  await page.getByRole('button', { name: 'New Entry' }).click()
+  await expect(editor(page)).toBeFocused()
+  await expect(editor(page)).toContainText('## 23:02 WIB')
+  await page.keyboard.insertText('First entry')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Attach file or photo' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Attach file or photo' })
+  await dialog.getByLabel('File or photo').setInputFiles({ name: 'receipt.png', mimeType: 'image/png', buffer: original })
+  await dialog.getByLabel(/caption/i).fill('Receipt')
+  await dialog.getByRole('button', { name: 'Attach file', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  await page.getByRole('button', { name: 'Preview' }).click()
+  await expect(page.getByRole('img')).toHaveCount(0)
+  await page.getByRole('link', { name: /receipt/i }).click()
+  const preview = page.getByRole('dialog', { name: date + '_2302.png' })
+  await expect(preview.getByRole('img')).toBeVisible()
+  await expect.poll(() => preview.getByRole('img').evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(192)
+  const download = page.waitForEvent('download')
+  await preview.getByRole('button', { name: 'Download original' }).click()
+  expect(await readFile(await (await download).path())).toEqual(original)
+  await preview.getByRole('button', { name: 'Close' }).click()
+
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const exportDownload = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export ZIP' }).click()
+  const zip = await (await exportDownload).path()
+
+  const restoredContext = await browser.newContext({ baseURL: page.url() })
+  try {
+    const restored = await restoredContext.newPage()
+    await openToday(restored)
+    await restored.getByRole('button', { name: 'Settings' }).click()
+    await restored.getByLabel('Choose ZIP backup').setInputFiles(zip)
+    await expect(restored.getByText('2 new · 0 identical · 0 conflicting')).toBeVisible()
+    await restored.getByRole('button', { name: 'Restore files' }).click()
+    await expect(restored.getByText('Backup restored.')).toBeVisible()
+    await restored.getByRole('button', { name: 'Close' }).click()
+    await expect(editor(restored)).toContainText('First entry')
+    await restored.getByRole('button', { name: 'Preview' }).click()
+    await restored.getByRole('link', { name: /receipt/i }).click()
+    await expect(restored.getByRole('img')).toBeVisible()
+    restored.on('dialog', (warning) => void warning.accept())
+    await restored.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(restored.getByRole('link', { name: /receipt/i })).toHaveCount(0)
+    await expect(restored.getByText('Attachment removed.')).toBeVisible()
+  } finally {
+    await restoredContext.close()
+  }
+})
+
+test('persists a nested GFM checkbox and cold-starts offline at phone width', async ({ page, context }) => {
+  await page.setViewportSize({ width: 393, height: 852 })
+  await openToday(page)
+  await page.getByRole('button', { name: 'Progress Notes', exact: true }).click()
+  await editor(page).fill('# Daily\n\n- [ ] Parent\n  - [ ] Nested\n\n| A | B |\n|---|---|\n| 1 | 2 |')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Preview' }).click()
+  const tasks = page.getByRole('checkbox', { name: 'Toggle task' })
+  await expect(tasks).toHaveCount(2)
+  await tasks.nth(1).check()
+  await expect(tasks.nth(1)).toBeChecked()
+  await expect(tasks.nth(0)).not.toBeChecked()
+  await expect(page.getByRole('table')).toBeVisible()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await waitForOfflineSupport(page)
+
+  const precached = await page.evaluate(async () => {
+    const name = (await caches.keys()).find((key) => key.includes('precache'))
+    return name ? (await (await caches.open(name)).keys()).map((request) => request.url) : []
+  })
+  expect(precached.some((url) => url.includes('index.html'))).toBe(true)
+  expect(precached.some((url) => /pdf(?:-preview|\.worker)/.test(url))).toBe(false)
+  await context.setOffline(true)
+  const cold = await context.newPage()
+  await cold.setViewportSize({ width: 393, height: 852 })
+  await openToday(cold)
+  await cold.getByRole('button', { name: 'Progress Notes', exact: true }).click()
+  await cold.getByRole('button', { name: 'Preview' }).click()
+  await expect(cold.getByRole('checkbox').nth(1)).toBeChecked()
+  await expect.poll(() => cold.evaluate(() => document.documentElement.scrollWidth)).toBe(393)
+  await cold.getByRole('button', { name: 'Settings' }).click()
+  await expect(cold.getByRole('dialog', { name: 'Settings' }).getByText('Offline', { exact: true })).toBeVisible()
+  await expect(cold.getByRole('button', { name: 'Export ZIP' })).toBeVisible()
+})
+
+test('offers all conflict actions across tabs and conditionally deletes a copy', async ({ page, context }) => {
+  await openToday(page)
+  const stale = await context.newPage()
+  await openToday(stale)
+  await editor(page).fill('# Diary\n\nSaved in the first tab.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await editor(stale).fill('# Diary\n\nDraft from the second tab.')
+  await expect(stale.getByRole('button', { name: 'Reload Saved' })).toBeVisible()
+  await expect(stale.getByRole('button', { name: 'Force Overwrite' })).toBeVisible()
+  await stale.getByRole('button', { name: 'Save as Conflict Copy' }).click()
+  await expect(stale.getByRole('button', { name: 'Delete conflict copy' })).toBeVisible()
+  await expect(editor(stale)).toContainText('Draft from the second tab.')
+  stale.on('dialog', (warning) => void warning.accept())
+  await stale.getByRole('button', { name: 'Delete conflict copy' }).click()
+  await expect(editor(stale)).toContainText('Saved in the first tab.')
+})
+
+function tinyPdf() {
+  const content = '1 0 0 rg 20 20 80 80 re f\n'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R >>',
+    '<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream',
+  ]
+  let data = '%PDF-1.4\n'
+  const entries = objects.map((object, index) => {
+    const position = data.length
+    data += (index + 1) + ' 0 obj\n' + object + '\nendobj\n'
+    return String(position).padStart(10, '0') + ' 00000 n \n'
+  })
+  const xref = data.length
+  data += 'xref\n0 5\n0000000000 65535 f \n' + entries.join('') +
+    'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n'
+  return Buffer.from(data, 'ascii')
+}
+
+test('downloads an original PDF offline before loading its renderer on demand', async ({ page, context }) => {
+  const originalPdf = tinyPdf()
+  await openToday(page)
+  await waitForOfflineSupport(page)
+  await page.getByRole('button', { name: 'Attach file or photo' }).click()
+  await page.getByLabel('File or photo', { exact: true }).setInputFiles({ name: 'page.pdf', mimeType: 'application/pdf', buffer: originalPdf })
+  await page.getByRole('button', { name: 'Attach file', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await context.setOffline(true)
+
+  const cold = await context.newPage()
+  await openToday(cold)
+  await cold.getByRole('button', { name: 'Preview' }).click()
+  await cold.getByRole('link', { name: '23:02 WIB' }).click()
+  await expect(cold.getByText(/PDF preview is unavailable/)).toBeVisible()
+  const download = cold.waitForEvent('download')
+  await cold.getByRole('button', { name: 'Download original' }).click()
+  expect(await readFile(await (await download).path())).toEqual(originalPdf)
+
+  await context.setOffline(false)
+  await openToday(page)
+  await page.getByRole('button', { name: 'Preview' }).click()
+  await page.getByRole('link', { name: '23:02 WIB' }).click()
+  await expect(page.getByRole('img', { name: 'First PDF page' })).toBeVisible()
+})
+
+test('applies and persists theme overrides and follows system changes in System mode', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await openToday(page)
+  const root = page.locator('html')
+  await expect(root).toHaveCSS('background-color', 'rgb(20, 20, 19)')
+
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  await expect(settings.getByRole('radio', { name: 'System' })).toBeChecked()
+  await settings.getByRole('radio', { name: 'Light' }).check()
+  await expect(root).toHaveCSS('background-color', 'rgb(250, 249, 246)')
+  await settings.getByRole('button', { name: 'Close' }).click()
+  await page.reload()
+  await expect(root).toHaveAttribute('data-theme', 'light')
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await expect(settings.getByRole('radio', { name: 'Light' })).toBeChecked()
+  await settings.getByRole('radio', { name: 'Dark' }).check()
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(root).toHaveAttribute('data-theme', 'dark')
+  await settings.getByRole('radio', { name: 'System' }).check()
+  await expect(root).toHaveAttribute('data-theme', 'light')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(root).toHaveAttribute('data-theme', 'dark')
+})
+
+test('keeps mobile writing controls compact and styles Markdown without altering its source', async ({ page }) => {
+  const viewport = { width: 390, height: 844 }
+  await page.setViewportSize(viewport)
+  await openToday(page)
+  const datePicker = page.getByLabel('Journal date', { exact: true })
+  await expect(datePicker).toHaveValue(date)
+  await expect(page.getByRole('button', { name: 'Today' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await expect(datePicker).toHaveValue('2026-12-03')
+  await page.getByRole('button', { name: 'Today' }).click()
+  await expect(datePicker).toHaveValue(date)
+  await datePicker.fill('2026-12-07')
+  await expect(editor(page)).toContainText('2026-12-07')
+  await page.getByRole('button', { name: 'Today' }).click()
+  await expect(editor(page)).toContainText(date)
+  const area = await editor(page).boundingBox()
+  expect(area!.y).toBeLessThan(165)
+  expect(area!.height / viewport.height).toBeGreaterThanOrEqual(0.65)
+
+  const source = '# Heading\n\n## Section\n\nMy first line.\n\n```\n# Literal in code\n```'
+  await editor(page).fill(source)
+  const headings = editor(page).locator('.cm-md-heading')
+  await expect(headings).toHaveCount(2)
+  await expect(headings.first().getByText('Heading', { exact: true })).toHaveCSS('text-decoration-line', 'none')
+  await expect(editor(page).locator('.cm-md-marker').first()).toHaveCSS('color', 'rgb(120, 113, 108)')
+  await expect(editor(page).locator('.cm-md-code').filter({ hasText: 'Literal in code' })).toHaveCSS('font-family', /monospace/)
+  await expect(editor(page).locator('.cm-line').filter({ hasText: 'My first line.' })).not.toHaveCSS('font-family', /monospace/)
+
+  await editor(page).press('Control+End')
+  await editor(page).press('Enter')
+  await page.getByRole('button', { name: 'Markdown formatting' }).click()
+  await page.getByRole('button', { name: 'Bold' }).click()
+  await expect(editor(page)).toBeFocused()
+  await expect(editor(page)).toContainText('****')
+  await editor(page).press('Control+z')
+  await expect(editor(page)).not.toContainText('****')
+})

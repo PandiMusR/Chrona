@@ -1,0 +1,182 @@
+import { fileName, messageFor, parentPath, StorageError, storagePath } from '../storage/provider'
+import type { FileWrite, Revision, StoragePath, StorageProvider, WriteCondition } from '../storage/provider'
+import { monthPath, noteTemplate, timeAt } from './dates'
+import type { Preferences, Workspace } from './dates'
+import { hasAttachment, insertAttachment, unlinkAttachment } from './markdown'
+
+export interface Note {
+  path: StoragePath
+  source: string
+  revision: Revision | null
+  exists: boolean
+}
+
+export interface Day {
+  note: Note
+  paths: readonly StoragePath[]
+}
+
+export class AttachmentLinkError extends Error {
+  constructor(readonly draft: string, path: StoragePath, cause: unknown) {
+    super(fileName(path) + ' uploaded. The draft still needs to be saved. ' + messageFor(cause), { cause })
+  }
+}
+
+export function noteWrite(note: Note, source: string): FileWrite {
+  let condition: WriteCondition = { kind: 'create' }
+  if (note.exists) {
+    if (!note.revision) throw new StorageError('unsupported-condition', 'This file has no safe write revision.', note.path)
+    condition = { kind: 'replace', expected: note.revision }
+  }
+  return { path: note.path, condition, bytes: new Blob([source], { type: 'text/markdown;charset=utf-8' }) }
+}
+
+function nextAttachment(entries: readonly { path: StoragePath }[], date: string, hhmm: string, name: string) {
+  const stem = date + '_' + hhmm.replace(':', '')
+  const extension = /\.[a-z\d]{1,16}$/iu.exec(name)?.[0] ?? ''
+  const pattern = new RegExp('^' + stem + '(?:_(\\d+))?(?:\\.[^/]+)?$', 'u')
+  const slots = entries.map(({ path }) => pattern.exec(fileName(path))).filter((match) => match !== null)
+  if (!slots.length) return stem + extension
+  const next = Number(slots.reduce((last, match) => {
+    const value = BigInt(match[1] ?? '0')
+    return value > last ? value : last
+  }, 0n) + 1n)
+  if (!Number.isSafeInteger(next)) throw new Error('The attachment numbering for this minute is too large.')
+  return stem + '_' + String(next).padStart(2, '0') + extension
+}
+
+export class WorkspaceFiles {
+  constructor(private readonly provider: StorageProvider) {}
+
+  async readNote(path: StoragePath, template = '', signal?: AbortSignal): Promise<Note> {
+    try {
+      const file = await this.provider.read(path, signal)
+      return { path, source: await file.bytes.text(), revision: file.revision, exists: true }
+    } catch (error) {
+      if (error instanceof StorageError && error.code === 'not-found') {
+        return { path, source: template, revision: null, exists: false }
+      }
+      throw error
+    }
+  }
+
+  async openDay(workspace: Workspace, date: string, preferences: Preferences,
+    selected?: StoragePath, signal?: AbortSignal): Promise<Day> {
+    const preferred = monthPath(workspace, date, preferences.locale)
+    const alternate = monthPath(workspace, date, preferences.locale === 'en' ? 'id-ID' : 'en')
+    const folders = [...new Set([preferred, alternate])]
+    const listings = await Promise.all(folders.map((folder) => this.provider.list(folder, signal)))
+    const paths = listings.flatMap((listing) => listing.filter(({ kind, path }) => kind === 'file' &&
+      (fileName(path) === date + '.md' || new RegExp('^' + date + '(?:_\\d+)?\\.conflict\\.md$').test(fileName(path))))
+      .map(({ path }) => path))
+    const preferredPath = folders[listings.findIndex((list) => list.length > 0)] ?? preferred
+    const path = selected && paths.includes(selected) ? selected :
+      paths.find((candidate) => fileName(candidate) === date + '.md') ??
+      storagePath(preferredPath + '/' + date + '.md')
+    return { note: await this.readNote(path, noteTemplate(workspace, date, preferences.locale), signal), paths }
+  }
+
+  async save(note: Note, source: string): Promise<Note> {
+    let base = note
+    if (base.exists && !base.revision) {
+      const current = await this.readNote(base.path)
+      if (!current.exists || current.source !== base.source) {
+        throw new StorageError('conflict', 'The saved note changed. Reload it before editing.', base.path)
+      }
+      base = current
+    }
+    const revision = await this.provider.write(noteWrite(base, source))
+    return { ...note, source, revision, exists: true }
+  }
+
+  async saveCopy(note: Note, date: string, source: string): Promise<Note> {
+    const directory = parentPath(note.path)
+    for (let slot = 0; ; slot += 1) {
+      const suffix = slot ? '_' + String(slot).padStart(2, '0') : ''
+      const path = storagePath(directory + '/' + date + suffix + '.conflict.md')
+      try {
+        return await this.save({ path, source: '', revision: null, exists: false }, source)
+      } catch (error) {
+        if (!(error instanceof StorageError) || error.code !== 'conflict' || error.path !== path) throw error
+      }
+    }
+  }
+
+  async addAttachment(note: Note, source: string, date: string, timeZone: string, file: File, caption: string,
+    now = new Date()): Promise<Note> {
+    const { hhmm, zone } = timeAt(timeZone, now)
+    const directory = storagePath(parentPath(note.path) + '/attachments')
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const entries = await this.provider.list(directory)
+      const filename = nextAttachment(entries, date, hhmm, file.name)
+      const path = storagePath(directory + '/' + filename)
+      const updated = insertAttachment(source, hhmm + ' ' + zone, caption, filename)
+      try {
+        const writeBatch = this.provider.writeBatch
+        if (!writeBatch) {
+          await this.provider.write({ path, bytes: file, condition: { kind: 'create' } })
+          try {
+            return await this.save(note, updated)
+          } catch (error) {
+            throw new AttachmentLinkError(updated, path, error)
+          }
+        }
+        const [, revision] = await writeBatch.call(this.provider, [
+          { path, bytes: file, condition: { kind: 'create' } },
+          noteWrite(note, updated),
+        ], undefined, [{ directory, entries }])
+        return { ...note, source: updated, revision: revision ?? null, exists: true }
+      } catch (error) {
+        if (!(error instanceof StorageError) || error.code !== 'conflict' ||
+          (error.path !== undefined && error.path !== path) || attempt === 4) throw error
+      }
+    }
+    throw new Error('The attachment could not be saved.')
+  }
+
+  readAttachment(path: StoragePath, signal?: AbortSignal) {
+    return this.provider.read(path, signal)
+  }
+
+  async removeAttachment(note: Note, source: string, path: StoragePath, expected: Revision): Promise<{ note: Note; shared: boolean; cleanupError?: string }> {
+    const directory = parentPath(note.path)
+    if (parentPath(path) !== storagePath(directory + '/attachments') || !hasAttachment(source, note.path, path)) {
+      throw new StorageError('not-found', 'This note no longer links to the attachment.', path)
+    }
+    const updated = unlinkAttachment(source, note.path, path)
+    const writeBatch = this.provider.writeBatch
+    if (!writeBatch) {
+      const saved = await this.save(note, updated)
+      try {
+        const entries = await this.provider.list(directory)
+        for (const { path: sibling } of siblingNotes(entries, note.path, true)) {
+          const current = await this.readNote(sibling)
+          if (hasAttachment(current.source, current.path, path)) return { note: saved, shared: true }
+        }
+        await this.provider.delete(path, { kind: 'delete', expected })
+        return { note: saved, shared: false }
+      } catch (error) {
+        return { note: saved, shared: false, cleanupError: messageFor(error) }
+      }
+    }
+    const entries = await this.provider.list(directory)
+    const sources = await Promise.all(siblingNotes(entries, note.path).map(({ path: sibling }) => this.readNote(sibling)))
+    const shared = sources.some((sibling) => hasAttachment(sibling.source, sibling.path, path))
+    const mutation = noteWrite(note, updated)
+    const [revision] = await writeBatch.call(this.provider, shared ? [mutation] :
+      [mutation, { path, condition: { kind: 'delete', expected } }], undefined, [{ directory, entries }])
+    return { note: { ...note, source: updated, revision: revision ?? null, exists: true }, shared }
+  }
+
+  async deleteCopy(note: Note) {
+    if (!fileName(note.path).endsWith('.conflict.md') || !note.revision) {
+      throw new StorageError('unsupported-condition', 'Open a saved conflict copy before deleting it.', note.path)
+    }
+    await this.provider.delete(note.path, { kind: 'delete', expected: note.revision })
+  }
+}
+
+function siblingNotes(entries: Awaited<ReturnType<StorageProvider['list']>>, note: StoragePath, includeSelf = false) {
+  return entries.filter((entry) => entry.kind === 'file' && fileName(entry.path).endsWith('.md') &&
+    (includeSelf || entry.path !== note))
+}
