@@ -38,7 +38,21 @@ export const DAV_METHODS = ['PROPFIND', 'MKCOL', 'GET', 'PUT', 'DELETE', 'HEAD']
 export type DavMethod = typeof DAV_METHODS[number]
 
 export const davAuthorization = 'X-Chrona-DAV-Authorization'
+export const davAccount = 'X-Chrona-DAV-Account'
 export const davTargetBase = 'X-Chrona-DAV-Base'
+
+export interface AccountWebDAV {
+  proxyTarget: string
+  baseUrl: string
+  rootPath: string
+  username: string
+  trustLastModified?: boolean
+}
+
+export function validDavCredentials(username: string, appPassword: string) {
+  return !!username && !/[:\u0000-\u001f\u007f]/u.test(username) && !!appPassword &&
+    new TextEncoder().encode(username + ':' + appPassword).length <= 2048
+}
 
 export interface PublicProxyTarget {
   id: string

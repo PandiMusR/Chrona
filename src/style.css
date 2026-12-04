@@ -255,6 +255,19 @@ button:disabled { cursor: default; opacity: .48; }
 .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
 .dialog-header h2 { font-size: 1.15rem; font-weight: 630; overflow-wrap: anywhere; }
 .dialog-header .icon-button { font-size: 1.3rem; }
+.dialog-sticky { --dialog-padding: 19px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--muted) var(--paper); }
+.dialog-sticky .dialog-body { padding: 0 var(--dialog-padding) var(--dialog-padding); }
+.dialog-sticky .dialog-header {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  min-height: 52px;
+  margin: 0 calc(-1 * var(--dialog-padding));
+  padding-inline: var(--dialog-padding);
+  border-bottom: 1px solid var(--border);
+  background: var(--paper);
+}
+.dialog-sticky .dialog-header + .settings-section { border-top: 0; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
 .dialog-actions > .muted { margin-right: auto; }
 .settings-section { padding-block: 12px; border-top: 1px solid var(--border); min-width: 0; }
@@ -277,6 +290,13 @@ button:disabled { cursor: default; opacity: .48; }
 }
 .settings-form input[type="file"] { padding: 8px; }
 .settings-form input[type="file"]::file-selector-button { color: var(--ink); margin-right: 10px; font-weight: 620; cursor: pointer; }
+.password-field { display: grid; gap: 5px; }
+.password-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.settings-form .password-input input { grid-column: 1 / -1; grid-row: 1; padding-inline-end: 45px; }
+.password-input button { grid-column: 2; grid-row: 1; margin-inline-end: 1px; color: var(--muted); }
+.password-settings { margin-top: 12px; }
+.password-settings summary { cursor: pointer; font-size: .875rem; }
+.password-settings form { margin-top: 9px; }
 .theme-choices { display: inline-flex; gap: 3px; padding: 2px; border: 1px solid var(--border); border-radius: 5px; }
 .theme-option { position: relative; color: var(--muted); font-size: .875rem; cursor: pointer; }
 .theme-option input { position: absolute; opacity: 0; cursor: pointer; inset: 0; width: 100%; height: 100%; }
@@ -343,6 +363,7 @@ button:disabled { cursor: default; opacity: .48; }
   .markdown-source .cm-line.cm-md-heading-2, .markdown-preview h2 { font-size: 1.1rem; }
   .note-footer { margin-top: 9px; }
   .dialog-body { padding: 13px; }
+  .dialog-sticky { --dialog-padding: 13px; }
   .attachment-preview { min-height: 105px; }
 }
 
@@ -357,6 +378,7 @@ button:disabled { cursor: default; opacity: .48; }
 @media (width > 620px) {
   .app-shell--onboarding .main-content { justify-content: center; padding-block: 24px; }
   .storage-onboarding { margin-block: 0; }
+  .storage-choices .button { flex: 0 0 11rem; min-inline-size: 11rem; white-space: normal; text-align: center; }
 }
 .storage-onboarding h1 { font: 600 clamp(1.55rem, 4vw, 2.1rem)/1.2 Georgia, "Times New Roman", serif; letter-spacing: -.035em; }
 .storage-onboarding > p { margin-top: .6rem; color: var(--muted); }

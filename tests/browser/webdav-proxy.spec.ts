@@ -6,6 +6,9 @@ import { request } from 'undici'
 import { createApp } from '../../server/app'
 import { loadIngressConfig, loadProxyConfig } from '../../server/config'
 import { startMockWebDAV } from '../fixtures/webdav'
+import { temporaryAccount } from '../fixtures/account'
+import { davAccount, davAuthorization } from '../../shared/dav-paths'
+import type { Page } from '@playwright/test'
 
 async function startChrona() {
   let app = createApp()
@@ -31,11 +34,12 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
   const upstream = 'https://dav.chrona.test/dav'
   mock.setFile(note, '# Proxied diary')
   const server = await startChrona()
+  const account = await temporaryAccount(ingress.password)
   const { origin } = server
   server.setApp(createApp(loadProxyConfig({
     CHRONA_PUBLIC_ORIGIN: origin, ...ingressEnv,
     CHRONA_PROXY_TARGETS: JSON.stringify([{ id: 'nextcloud', label: 'Nextcloud', baseUrl: upstream, root: '/Personal' }]),
-  }), { send: (_target, destination, init) => request(mock.origin + destination.pathname, init) }))
+  }), { account: account.account, send: (_target, destination, init) => request(mock.origin + destination.pathname, init) }))
 
   const context = await browser.newContext({ colorScheme: 'dark' })
   try {
@@ -45,12 +49,15 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     await expect(page).toHaveURL(origin + '/login')
     await expect(page.getByRole('heading', { name: 'Sign in to Chrona' })).toBeVisible()
     await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(20, 20, 19)')
+    await page.getByRole('button', { name: 'Show password', exact: true }).click()
+    await expect(page.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'text')
+    await page.getByRole('button', { name: 'Hide password', exact: true }).click()
     await page.getByLabel('Username').fill(ingress.username)
-    await page.getByLabel('Password').fill('incorrect')
+    await page.getByLabel('Password', { exact: true }).fill('incorrect')
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page.getByRole('alert')).toHaveText('The username or password is incorrect.')
     await page.getByLabel('Username').fill(ingress.username)
-    await page.getByLabel('Password').fill(ingress.password)
+    await page.getByLabel('Password', { exact: true }).fill(ingress.password)
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page).toHaveURL(origin + '/')
     expect((await context.cookies(origin)).find((cookie) => cookie.name === 'chrona_session'))
@@ -64,7 +71,7 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     await settings.getByLabel('Connection route').selectOption('nextcloud')
     await expect(settings.getByLabel('Base URL')).toHaveValue(upstream)
     await settings.getByLabel('Username').fill('alex')
-    await settings.getByLabel('App Password').fill('test-app-password')
+    await settings.getByLabel('App Password', { exact: true }).fill('test-app-password')
     await settings.getByRole('button', { name: 'Use WebDAV' }).click()
     await expect(settings.getByText('WebDAV connected.')).toBeVisible()
     await settings.getByRole('button', { name: 'Close' }).click()
@@ -103,12 +110,86 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     expect(response.headers()['www-authenticate']).toBeUndefined()
   } finally {
     await context.close()
-    await Promise.all([mock.close(), server.close()])
+    await Promise.all([mock.close(), server.close(), account.close()])
+  }
+})
+
+async function signIn(page: Page, origin: string, password = ingress.password) {
+  await page.clock.setFixedTime(new Date('2026-12-04T16:02:00Z'))
+  await page.goto(origin)
+  await page.getByLabel('Username').fill(ingress.username)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page).toHaveURL(origin + '/')
+}
+
+test('opens a saved account workspace on a fresh device and manages the account in Settings', async ({ page, browser }) => {
+  const server = await startChrona()
+  const account = await temporaryAccount(ingress.password)
+  const mock = await startMockWebDAV()
+  const fresh = await browser.newContext({ viewport: { width: 400, height: 530 } })
+  const origin = server.origin
+  const upstream = 'https://dav.chrona.test/dav'
+  mock.setFile('/dav/Personal/Diary/2026/12-Desember/2026-12-04.md', '# Shared diary')
+  server.setApp(createApp(loadProxyConfig({
+    CHRONA_PUBLIC_ORIGIN: origin, ...ingressEnv,
+    CHRONA_PROXY_TARGETS: JSON.stringify([{ id: 'nextcloud', label: 'Nextcloud', baseUrl: upstream, root: '/Personal' }]),
+  }), { account: account.account, send: (_target, destination, init) => request(mock.origin + destination.pathname, init) }))
+  try {
+    await signIn(page, origin)
+    await page.getByRole('button', { name: 'Set up WebDAV' }).click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByLabel('Connection route').selectOption('nextcloud')
+    await settings.getByLabel('Username').fill('alex')
+    await settings.getByLabel('App Password', { exact: true }).fill('test-app-password')
+    await settings.getByRole('button', { name: 'Show app password' }).click()
+    await expect(settings.getByLabel('App Password', { exact: true })).toHaveAttribute('type', 'text')
+    await settings.getByRole('button', { name: 'Hide app password' }).click()
+    await settings.getByLabel('Save to Chrona account').check()
+    await settings.getByRole('button', { name: 'Save and use WebDAV' }).click()
+    await expect(settings.getByText('WebDAV connected.', { exact: true })).toBeVisible()
+    await expect(settings.getByLabel('App Password', { exact: true })).toHaveValue('')
+
+    const other = await fresh.newPage()
+    const proxyCall = other.waitForRequest((incoming) => incoming.url().includes('/api/webdav-proxy?'))
+    await signIn(other, origin)
+    await expect(other.getByRole('textbox', { name: 'Markdown editor' })).toContainText('Shared diary')
+    await expect(other.getByRole('heading', { name: 'Where should your notes live?' })).toHaveCount(0)
+    const headers = (await proxyCall).headers()
+    expect(headers[davAccount.toLowerCase()]).toBe('1')
+    expect(headers[davAuthorization.toLowerCase()]).toBeUndefined()
+
+    await other.getByRole('button', { name: 'Settings' }).click()
+    const accountSettings = other.getByRole('dialog', { name: 'Settings' })
+    const header = accountSettings.locator('header')
+    const initialTop = (await header.boundingBox())!.y
+    await accountSettings.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight })
+    await expect.poll(() => accountSettings.evaluate((dialog) => dialog.scrollTop)).toBeGreaterThan(0)
+    expect(Math.abs((await header.boundingBox())!.y - initialTop)).toBeLessThan(1)
+    await accountSettings.getByText('Change password', { exact: true }).click()
+    const nextPassword = 'test-password-after-change'
+    await accountSettings.getByLabel('Current password', { exact: true }).fill(ingress.password)
+    await accountSettings.getByLabel('New password', { exact: true }).fill(nextPassword)
+    await accountSettings.getByLabel('Confirm new password', { exact: true }).fill(nextPassword)
+    await accountSettings.getByRole('button', { name: 'Update password' }).click()
+    await expect(accountSettings.getByText('Password changed. Other Chrona sessions were signed out.')).toBeVisible()
+    await page.reload()
+    await expect(page).toHaveURL(origin + '/login')
+    await signIn(page, origin, nextPassword)
+    await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toContainText('Shared diary')
+
+    await accountSettings.getByRole('button', { name: 'Clear saved account credentials' }).click()
+    await expect(accountSettings.getByText('Saved account credentials cleared.')).toBeVisible()
+    expect(account.account.webdav).toBeUndefined()
+  } finally {
+    await fresh.close()
+    await Promise.all([server.close(), account.close(), mock.close()])
   }
 })
 
 test('replaces an existing offline shell when sign-in is enabled and keeps local notes', async ({ page }) => {
   const server = await startChrona()
+  const account = await temporaryAccount(ingress.password)
   const { origin } = server
   try {
     await page.goto(origin)
@@ -119,16 +200,17 @@ test('replaces an existing offline shell when sign-in is enabled and keeps local
     const precached = () => page.evaluate(async () => (await caches.keys()).some((name) => name.includes('precache')))
     await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true)
     await expect.poll(precached).toBe(true)
-    server.setApp(createApp(undefined, { ingress: loadIngressConfig({ CHRONA_PUBLIC_ORIGIN: origin, ...ingressEnv }) }))
+    server.setApp(createApp(undefined, { ingress: loadIngressConfig({ CHRONA_PUBLIC_ORIGIN: origin, ...ingressEnv }),
+      account: account.account }))
     await page.evaluate(async () => { await (await navigator.serviceWorker.ready).update() })
     await expect.poll(precached).toBe(false)
     await page.goto(origin)
     await expect(page).toHaveURL(origin + '/login')
     await page.getByLabel('Username').fill(ingress.username)
-    await page.getByLabel('Password').fill(ingress.password)
+    await page.getByLabel('Password', { exact: true }).fill(ingress.password)
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(editor).toContainText('A local note')
   } finally {
-    await server.close()
+    await Promise.all([server.close(), account.close()])
   }
 })

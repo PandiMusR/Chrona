@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import type { AccountWebDAV } from '../../shared/dav-paths'
+import { changeAccountPassword } from '../app/account'
 import { Dialog } from '../app/Dialog'
+import { PasswordField } from '../app/PasswordField'
 import type { Theme } from '../app/theme'
 import type { DriveAuthStatus } from '../storage/gdrive/auth'
 import type { DrivePreferences, StorageMode } from '../storage/gdrive/preferences'
@@ -29,7 +32,10 @@ interface Props {
   onDriveSignIn(preferences: DrivePreferences, clientId: string): Promise<void>
   onDriveSignOut(): void
   onChronaSignOut?(): Promise<void>
-  onConnect(connection?: WebDAVConnection): Promise<void>
+  accountWebDAV?: AccountWebDAV
+  onUseSavedWebDAV(saved: AccountWebDAV): Promise<void>
+  onClearSavedWebDAV(): Promise<void>
+  onConnect(connection?: WebDAVConnection, saveForAccount?: boolean): Promise<void>
   onForget(): Promise<void>
   onRestore(): void
   requestInstall?: () => void
@@ -37,13 +43,15 @@ interface Props {
 
 export default function Settings({ onClose, preferences, onPreferences, theme, onTheme, online, local,
   connection, initialMode, drivePreferences, driveStatus, onDriveSignIn, onDriveSignOut,
-  onConnect, onForget, onRestore, requestInstall, onChronaSignOut }: Props) {
+  onConnect, onForget, onRestore, requestInstall, onChronaSignOut, accountWebDAV, onUseSavedWebDAV,
+  onClearSavedWebDAV }: Props) {
   const [locale, setLocale] = useState(preferences.locale)
   const [timeZone, setTimeZone] = useState(preferences.timeZone)
   const [persistence, setPersistence] = useState<Persistence>('unknown')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [passwordForm, setPasswordForm] = useState(0)
   const [plan, setPlan] = useState<RestorePlan>()
   const fileInput = useRef<HTMLInputElement>(null)
   const backup = new ZipBackup(local)
@@ -77,6 +85,8 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
     <h3>Workspace</h3>
     <StorageSettings online={online} connection={connection} busy={busy} run={(action) => void handle(action)}
       mode={initialMode} drivePreferences={drivePreferences} driveStatus={driveStatus}
+      ingressSignIn={!!onChronaSignOut} accountWebDAV={accountWebDAV}
+      onUseSavedWebDAV={onUseSavedWebDAV} onClearSavedWebDAV={onClearSavedWebDAV}
       onConnect={onConnect} onForget={onForget} onDriveSignIn={onDriveSignIn} onDriveSignOut={onDriveSignOut} />
     {!remote && <p>{{
       unknown: 'Checking device storage…',
@@ -92,7 +102,7 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
       })}>Request persistent storage</button>}
   </section>
 
-  return <Dialog title="Settings" onClose={close} busy={busy}>
+  return <Dialog title="Settings" onClose={close} busy={busy} stickyHeader>
     {initialMode && workspace}
     <fieldset className="settings-section">
       <legend>Theme</legend>
@@ -134,6 +144,30 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
     {onChronaSignOut && <section className="settings-section">
       <h3>Chrona session</h3>
       <button className="button" disabled={busy} onClick={() => void handle(onChronaSignOut)}>Sign out</button>
+      <details className="password-settings">
+        <summary>Change password</summary>
+        <form key={passwordForm} className="settings-form" onSubmit={(event) => {
+          event.preventDefault()
+          const values = new FormData(event.currentTarget)
+          const currentPassword = String(values.get('currentPassword') ?? '')
+          const newPassword = String(values.get('newPassword') ?? '')
+          const confirmation = String(values.get('confirmation') ?? '')
+          void handle(async () => {
+            if (newPassword !== confirmation) throw new Error('The new passwords do not match.')
+            await changeAccountPassword({ currentPassword, newPassword, confirmation })
+            setPasswordForm((version) => version + 1)
+            setNotice('Password changed. Other Chrona sessions were signed out.')
+          })
+        }}>
+          <PasswordField label="Current password" name="currentPassword" autoComplete="current-password"
+            required maxLength={1024} disabled={busy} />
+          <PasswordField label="New password" name="newPassword" autoComplete="new-password"
+            required minLength={16} maxLength={1024} disabled={busy} />
+          <PasswordField label="Confirm new password" name="confirmation" autoComplete="new-password"
+            required minLength={16} maxLength={1024} disabled={busy} />
+          <button className="button" disabled={busy}>Update password</button>
+        </form>
+      </details>
     </section>}
     <section className="settings-section">
       <h3>{remote ? 'Local ZIP backup' : 'ZIP backup'}</h3>

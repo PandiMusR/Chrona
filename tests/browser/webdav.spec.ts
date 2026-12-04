@@ -36,7 +36,7 @@ test('connects WebDAV, resolves a remote conflict, remembers only on opt-in, and
     await settings.getByLabel('Base URL').fill(mock.origin + '/dav/')
     await settings.getByLabel('Root Path').fill('/Personal')
     await settings.getByLabel('Username').fill('alex')
-    await settings.getByLabel('App Password').fill('app-password-for-test')
+    await settings.getByLabel('App Password', { exact: true }).fill('app-password-for-test')
     await settings.getByRole('button', { name: 'Test Connection' }).click()
     await expect(settings.getByText('Connection and conditional writes verified.')).toBeVisible()
     await settings.getByLabel('Remember on this device').check()

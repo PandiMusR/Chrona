@@ -4,6 +4,7 @@ server-build/
 playwright-report/
 test-results/
 *.local
+/.chrona-data/
 .env
 .env.*
 !.env.example

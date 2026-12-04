@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
+import type { AccountStore } from './account-store.js'
 import type { IngressConfig } from './config.js'
 import { loginPage } from './login-page.js'
 
@@ -24,11 +25,11 @@ function digest(value: string) {
   return createHash('sha256').update(value).digest()
 }
 
-export function mountIngress(app: Hono, config: IngressConfig) {
+export function mountIngress(app: Hono, config: IngressConfig, account: AccountStore) {
   const username = digest(config.username)
-  const password = digest(config.password)
   const signingKey = randomBytes(32).toString('base64url')
-  const sessions = new Map<string, number>()
+  const sessions = new Map<string, { expires: number; revision: string }>()
+  let passwordChecks = 0
   const cookie = {
     path: '/', httpOnly: true, sameSite: 'Lax',
     prefix: config.origin.startsWith('https:') ? 'host' : undefined,
@@ -37,10 +38,25 @@ export function mountIngress(app: Hono, config: IngressConfig) {
   async function session(c: Context) {
     const id = await getSignedCookie(c, signingKey, cookieName, cookie.prefix)
     if (!id) return
-    const expires = sessions.get(id)
-    if (expires === undefined) return
-    if (expires > Date.now()) return id
+    const current = sessions.get(id)
+    if (current?.revision === account.passwordRevision && current.expires > Date.now()) return id
     sessions.delete(id)
+  }
+
+  async function issueSession(c: Context, revision: string) {
+    const previous = await session(c)
+    if (previous) sessions.delete(previous)
+    const now = Date.now()
+    for (const [id, info] of sessions) {
+      if (info.expires <= now || info.revision !== account.passwordRevision) sessions.delete(id)
+    }
+    if (sessions.size >= maxSessions) {
+      const oldest = sessions.keys().next().value
+      if (oldest) sessions.delete(oldest)
+    }
+    const id = randomBytes(32).toString('base64url')
+    sessions.set(id, { expires: now + sessionSeconds * 1000, revision })
+    await setSignedCookie(c, cookieName, id, signingKey, { ...cookie, maxAge: sessionSeconds })
   }
 
   app.use('*', async (c, next) => {
@@ -55,24 +71,19 @@ export function mountIngress(app: Hono, config: IngressConfig) {
       return c.text('Expected a sign-in form.', 415)
     }
     await next()
-  }, bodyLimit({ maxSize: 8192, onError: (c) => c.text('Sign-in form is too large.', 413) }), async (c) => {
+  }, bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.text('Sign-in form is too large.', 413) }), async (c) => {
     const form = new URLSearchParams(await c.req.text())
     const validUser = timingSafeEqual(digest(form.get('username') ?? ''), username)
-    const validPassword = timingSafeEqual(digest(form.get('password') ?? ''), password)
-    if (!validUser || !validPassword) return loginPage(c, true)
-
-    const previous = await session(c)
-    if (previous) sessions.delete(previous)
-    const now = Date.now()
-    for (const [id, expires] of sessions) if (expires <= now) sessions.delete(id)
-    if (sessions.size >= maxSessions) {
-      const oldest = sessions.keys().next().value
-      if (oldest) sessions.delete(oldest)
+    if (passwordChecks >= 2) return c.text('Chrona is busy. Try signing in again shortly.', 429)
+    passwordChecks++
+    try {
+      const revision = await account.verifyPassword(form.get('password') ?? '')
+      if (!validUser || !revision) return loginPage(c, true)
+      await issueSession(c, revision)
+      return c.redirect('/', 303)
+    } finally {
+      passwordChecks--
     }
-    const id = randomBytes(32).toString('base64url')
-    sessions.set(id, now + sessionSeconds * 1000)
-    await setSignedCookie(c, cookieName, id, signingKey, { ...cookie, maxAge: sessionSeconds })
-    return c.redirect('/', 303)
   })
   app.post('/logout', async (c) => {
     if (c.req.header('Origin') !== config.origin) return c.text('Origin denied.', 403)
@@ -90,4 +101,31 @@ export function mountIngress(app: Hono, config: IngressConfig) {
     }
     return c.text('Sign in to Chrona.', 401)
   })
+  app.post('/api/account/password', sameOrigin(config.origin), accountBody, async (c) => {
+    const form = await c.req.json<Record<string, unknown>>().catch(() => undefined)
+    const { currentPassword, newPassword, confirmation } = form ?? {}
+    if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' ||
+      newPassword.length < 16 || newPassword.length > 1024 || newPassword !== confirmation) {
+      return c.text('Enter the current password and confirm a new password of at least 16 characters.', 400)
+    }
+    if (passwordChecks >= 2) return c.text('Chrona is busy. Try again shortly.', 429)
+    passwordChecks++
+    try {
+      const revision = await account.verifyPassword(currentPassword)
+      if (!revision) return c.text('The current password is incorrect.', 403)
+      const changed = await account.changePassword(revision, newPassword)
+      if (!changed) return c.text('The password changed in another session. Sign in again.', 409)
+      await issueSession(c, changed)
+      return c.body(null, 204)
+    } finally {
+      passwordChecks--
+    }
+  })
 }
+
+export const sameOrigin = (origin: string) => async (c: Context, next: () => Promise<void>) => {
+  if (c.req.header('Origin') !== origin) return c.text('Origin denied.', 403)
+  await next()
+}
+
+export const accountBody = bodyLimit({ maxSize: 24 * 1024, onError: (c) => c.text('Account settings are too large.', 413) })

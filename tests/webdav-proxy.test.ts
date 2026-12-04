@@ -4,10 +4,11 @@ import { createApp } from '../server/app'
 import { loadProxyConfig } from '../server/config'
 import { allowedAddress, checkedAddresses } from '../server/upstream'
 import type { SendUpstream } from '../server/upstream'
-import { davAuthorization, davTargetBase } from '../shared/dav-paths'
+import { davAccount, davAuthorization, davTargetBase } from '../shared/dav-paths'
 import { storagePath } from '../src/storage/provider'
 import { WebDAVProvider } from '../src/storage/webdav/provider'
 import { startMockWebDAV } from './fixtures/webdav'
+import { temporaryAccount } from './fixtures/account'
 
 const chrona = 'https://chrona.test'
 const baseUrl = 'https://dav.chrona.test/dav'
@@ -16,9 +17,10 @@ const password = 'test-ingress-password'
 const root = '/Personal'
 const appPassword = 'Basic ' + Buffer.from('alex:test-app-password').toString('base64')
 let mock: Awaited<ReturnType<typeof startMockWebDAV>>
+let account: Awaited<ReturnType<typeof temporaryAccount>>
 
-beforeEach(async () => { mock = await startMockWebDAV() })
-afterEach(async () => { vi.unstubAllGlobals(); await mock.close() })
+beforeEach(async () => { [mock, account] = await Promise.all([startMockWebDAV(), temporaryAccount(password)]) })
+afterEach(async () => { vi.unstubAllGlobals(); await Promise.all([mock.close(), account.close()]) })
 
 function config(endpoint = baseUrl, limits: Record<string, string> = {}) {
   return loadProxyConfig({
@@ -52,7 +54,7 @@ function headers(cookie?: string, extra: HeadersInit = {}) {
 function fixture(options = config()) {
   const send = vi.fn<SendUpstream>(async (_target, destination, params) =>
     request(mock.origin + destination.pathname, params))
-  return { app: createApp(options, { send }), send }
+  return { app: createApp(options, { send, account: account.account }), send }
 }
 
 it('keeps proxy and target discovery disabled by default and requires separate ingress credentials when enabled', async () => {
@@ -67,6 +69,42 @@ it('keeps proxy and target discovery disabled by default and requires separate i
   const targets = await app.request(chrona + '/api/webdav-targets', { headers: { Cookie: await sessionCookie(app) } })
   expect(await targets.json()).toEqual([{ id: 'nextcloud', label: 'Nextcloud', baseUrl, root }])
   expect(targets.headers.get('cache-control')).toBe('no-store')
+  expect((await staticApp.request(chrona + '/api/account/webdav', { method: 'DELETE' })).status).toBe(404)
+})
+
+it('keeps the account password off the browser and injects it only within its configured workspace', async () => {
+  const { app, send } = fixture()
+  const cookie = await sessionCookie(app)
+  const path = '/Personal/Journal'
+  mock.setFile('/dav' + path + '/note.md', 'private note')
+  const accountUrl = chrona + '/api/account/webdav'
+  const data = { proxyTarget: 'nextcloud', baseUrl, rootPath: path, username: 'alex', appPassword: 'test-app-password' }
+  const save = (value = data, origin = chrona, session = cookie) => app.request(accountUrl, {
+    method: 'PUT', headers: { Cookie: session, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(value),
+  })
+  expect((await save(data, chrona, '')).status).toBe(401)
+  expect((await save(data, 'https://other.test')).status).toBe(403)
+  expect((await save({ ...data, baseUrl: 'https://other.test/dav' })).status).toBe(400)
+  expect((await save({ ...data, rootPath: '/Other' })).status).toBe(403)
+
+  const saved = await save()
+  expect(saved.status).toBe(200)
+  expect(saved.headers.get('cache-control')).toContain('no-store')
+  expect(await saved.json()).toEqual({
+    proxyTarget: 'nextcloud', baseUrl, rootPath: path, username: 'alex', trustLastModified: false,
+  })
+  const bootstrap = await app.request(chrona + '/api/config', { headers: { Cookie: cookie } })
+  expect(await bootstrap.text()).not.toMatch(/test-app-password|ciphertext|appPassword/u)
+  const accountHeaders = headers(cookie, { [davAccount]: '1' })
+  expect((await app.request(url(path + '/note.md'), { headers: accountHeaders })).status).toBe(400)
+  accountHeaders.delete(davAuthorization)
+  expect((await app.request(url('/Personal/outside.md'), { headers: accountHeaders })).status).toBe(403)
+  expect(send).not.toHaveBeenCalled()
+  expect(await (await app.request(url(path + '/note.md'), { headers: accountHeaders })).text()).toBe('private note')
+  expect(mock.requests.at(-1)?.headers.authorization).toBe(appPassword)
+  expect(mock.requests.at(-1)?.headers.cookie).toBeUndefined()
+  expect((await app.request(accountUrl, { method: 'DELETE', headers: { Cookie: cookie, Origin: chrona } })).status).toBe(204)
+  expect((await app.request(url(path + '/note.md'), { headers: accountHeaders })).status).toBe(403)
 })
 
 it('routes the storage provider through Hono, caps depth, and forwards only the selected credential and conditional headers', async () => {
@@ -130,7 +168,7 @@ it('rejects loopback and metadata, permits explicit private ranges, and rejects 
     { address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 },
   ])).rejects.toThrow('destination denied')
   const loopback = 'https://127.0.0.1/dav'
-  const blocked = createApp(config(loopback))
+  const blocked = createApp(config(loopback), { account: account.account })
   expect((await blocked.request(url(), {
     method: 'PROPFIND', headers: headers(await sessionCookie(blocked), { [davTargetBase]: loopback }),
   })).status).toBe(403)

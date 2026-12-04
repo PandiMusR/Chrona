@@ -19,6 +19,8 @@ test('offers all three storage choices and starts Local in one click', async ({ 
   expect(desktop.horizontalOffset).toBeLessThan(1)
   expect(desktop.verticalOffset).toBeLessThan(1)
   expect(Math.abs(desktop.leftInset - desktop.rightInset)).toBeLessThan(1)
+  const actionWidths = await picker.getByRole('button').evaluateAll((buttons) => buttons.map((button) => button.clientWidth))
+  expect(new Set(actionWidths).size).toBe(1)
   await expect(page.getByRole('navigation', { name: 'Workspaces' })).toBeHidden()
   await expect(picker.getByText('Local (Offline)', { exact: true })).toBeVisible()
   await expect(picker.getByRole('button', { name: 'Set up WebDAV' })).toBeVisible()

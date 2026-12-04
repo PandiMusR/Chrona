@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { AccountWebDAV } from '../../shared/dav-paths'
 import { FormattingTools } from '../editor/FormattingTools'
 import type { EditorCommands } from '../editor/MarkdownEditor'
 import { AttachDialog } from '../features/AttachDialog'
@@ -20,6 +21,8 @@ import { insertEntry, toggleTask } from '../workspace/markdown'
 import { NoteSession } from '../workspace/session'
 import { WorkspaceFiles } from '../workspace/workspace'
 import type { Note } from '../workspace/workspace'
+import { accountProfile, clearAccountWebDAV, preferDeviceWorkspace, prefersDeviceWorkspace, readServerAccount,
+  saveAccountWebDAV } from './account'
 import { DateHeader } from './DateHeader'
 import { Icon } from './icons'
 import { useTheme } from './theme'
@@ -217,6 +220,7 @@ export function App() {
   const [storageReady, setStorageReady] = useState(false)
   const [onboarding, setOnboarding] = useState<'choose' | 'reconnect'>()
   const [ingressSignIn, setIngressSignIn] = useState(false)
+  const [accountWebDAV, setAccountWebDAV] = useState<AccountWebDAV>()
   const sessions = useRef(new Map<StoragePath, NoteSession>())
   const pwa = usePwa()
   const active = open?.selection === selection ? open : undefined
@@ -224,35 +228,34 @@ export function App() {
 
   useEffect(() => {
     const controller = new AbortController()
-    void fetch(new URL('api/config', document.baseURI), { cache: 'no-store', signal: controller.signal })
-      .then((response) => response.ok ? response.json() as Promise<{ ingressSignIn?: unknown }> : undefined)
-      .then((config) => { if (!controller.signal.aborted) setIngressSignIn(config?.ingressSignIn === true) })
-      .catch(() => undefined)
-    return () => controller.abort()
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
     void (async () => {
+      const server = await readServerAccount(controller.signal)
+      if (controller.signal.aborted) return
+      setIngressSignIn(server?.ingressSignIn === true)
+      setAccountWebDAV(server?.accountWebDAV)
       const choice = rememberedStorage()
-      if (choice === 'gdrive') {
-        if (!cancelled) setOnboarding('reconnect')
+      const saved = server?.accountWebDAV
+      const account = saved && !prefersDeviceWorkspace() ? accountProfile(saved) : undefined
+      if (!account && choice === 'gdrive') {
+        setOnboarding('reconnect')
         return
       }
-      const profile = await rememberedConnection().catch(() => undefined)
-      if (cancelled) return
+      const profile = account ?? (server?.ingressSignIn && choice === 'local' ? undefined :
+        await rememberedConnection().catch(() => undefined))
+      if (controller.signal.aborted) return
       if (profile) {
         const { WebDAVProvider } = await import('../storage/webdav/provider')
-        if (cancelled) return
+        if (controller.signal.aborted) return
         const provider = new WebDAVProvider(profile)
-        setConnection({ profile, provider, remember: true })
+        setConnection({ profile, provider, remember: !account })
         setFiles(new WorkspaceFiles(provider))
       } else if (!choice) {
         const roots = await local.list(null).catch(() => [])
-        if (!cancelled && roots.length === 0) setOnboarding('choose')
+        if (!controller.signal.aborted && roots.length === 0) setOnboarding('choose')
       }
-    })().catch(() => undefined).finally(() => { if (!cancelled) setStorageReady(true) })
-    return () => { cancelled = true }
+    })().catch((error) => { if (!controller.signal.aborted) setLoadError(messageFor(error)) })
+      .finally(() => { if (!controller.signal.aborted) setStorageReady(true) })
+    return () => controller.abort()
   }, [])
 
   useEffect(() => {
@@ -346,14 +349,47 @@ export function App() {
     saveStorageChoice(choice)
   }
 
-  async function changeStorage(next?: WebDAVConnection) {
+  async function changeStorage(next?: WebDAVConnection, saveForAccount = false) {
     await flushBeforeSwitch()
-    if (next?.remember || connection?.remember) await rememberConnection(next?.remember ? next.profile : undefined)
+    if (saveForAccount && next && !next.profile.useAccount) {
+      const { WebDAVProvider } = await import('../storage/webdav/provider')
+      const previous = connection?.remember ? connection.profile : undefined
+      if (previous) await rememberConnection()
+      const saved = await saveAccountWebDAV(next.profile).catch(async (error: unknown) => {
+        if (previous) await rememberConnection(previous).catch(() => undefined)
+        throw error
+      })
+      const profile = accountProfile(saved)
+      next = { profile, provider: new WebDAVProvider(profile), remember: false }
+      setAccountWebDAV(saved)
+    } else if (next?.remember || connection?.remember) {
+      await rememberConnection(next?.remember ? next.profile : undefined)
+    }
+    if (ingressSignIn) preferDeviceWorkspace(!!accountWebDAV && !next?.profile.useAccount)
+    activateWebDAV(next)
+  }
+
+  function activateWebDAV(next?: WebDAVConnection) {
     drive?.auth.signOut()
     setDrive(undefined)
     setDriveError('')
     setConnection(next)
     switchFiles(next ? new WorkspaceFiles(next.provider) : localFiles, next ? 'webdav' : 'local')
+  }
+
+  async function useSavedWebDAV(saved: AccountWebDAV) {
+    const { WebDAVProvider } = await import('../storage/webdav/provider')
+    const profile = accountProfile(saved)
+    await changeStorage({ profile, provider: new WebDAVProvider(profile), remember: false })
+  }
+
+  async function clearSavedWebDAV() {
+    const activeAccount = connection?.profile.useAccount
+    if (activeAccount) await flushBeforeSwitch()
+    await clearAccountWebDAV()
+    setAccountWebDAV(undefined)
+    preferDeviceWorkspace(false)
+    if (activeAccount) activateWebDAV()
   }
 
   async function forgetConnection() {
@@ -391,6 +427,7 @@ export function App() {
       setDrive({ preferences, provider, auth })
       setDriveError('')
       saveDrivePreferences(preferences)
+      if (accountWebDAV) preferDeviceWorkspace(true)
       switchFiles(new WorkspaceFiles(provider), 'gdrive')
     } catch (error) {
       auth.signOut()
@@ -473,6 +510,7 @@ export function App() {
       <Settings onClose={() => setSettings(false)} preferences={preferences} onPreferences={changePreferences}
         theme={theme} onTheme={changeTheme} online={pwa.online} local={local}
         connection={connection} onConnect={changeStorage} onForget={forgetConnection}
+        accountWebDAV={accountWebDAV} onUseSavedWebDAV={useSavedWebDAV} onClearSavedWebDAV={clearSavedWebDAV}
         initialMode={initialMode} drivePreferences={drive?.preferences} driveStatus={driveStatus}
         onDriveSignIn={connectDrive} onDriveSignOut={() => {
           drive?.auth.signOut()

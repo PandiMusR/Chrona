@@ -54,13 +54,17 @@ Open `http://localhost:8080`. By default, the server binds to loopback and leave
 
 ### Require sign-in
 
-Set `CHRONA_INGRESS_USERNAME`, `CHRONA_INGRESS_PASSWORD` (at least 16 characters), and the exact `CHRONA_PUBLIC_ORIGIN` from [`.env.example`](.env.example). Chrona shows its own sign-in page and adds **Sign out** to Settings. Sessions last up to 12 hours and end when the server restarts. With sign-in enabled, opening Chrona requires a connection to the host. Local notes and backups remain in browser storage.
+Set `CHRONA_INGRESS_USERNAME`, `CHRONA_INGRESS_PASSWORD` (at least 16 characters), and the exact `CHRONA_PUBLIC_ORIGIN` from [`.env.example`](.env.example). The password initializes the account on first boot. Keep the variable set to enable sign-in and use **Settings → Chrona session → Change password** for later changes. A password change refreshes your current session and signs out other devices. Sessions last up to 12 hours and end when the server restarts.
+
+Compose keeps account settings in the `chrona_data` volume at `/data`. Back up this volume and keep backups private. If you provide a `CHRONA_DATA_KEY` as 64 hexadecimal characters, keep a secure copy of that key with your recovery information. Otherwise, Chrona creates a private key file in the volume. With sign-in enabled, opening Chrona requires a connection to the host. Local notes and backups remain in browser storage.
 
 ### Nextcloud through the WebDAV proxy
 
 Copy [`.env.example`](.env.example) to `.env` and fill in the Nextcloud example. Set the exact public origin, configure HTTPS ingress, and choose a dedicated Chrona ingress username and password. The ingress login protects access to the proxy and the hosted app.
 
 In Chrona, select **Settings → WebDAV**, choose the proxy target, and enter the Nextcloud username and app password. The configured root folder must already exist in Nextcloud. Use **Test Connection** before activating the workspace. [Proxy configuration and limits](docs/ARCHITECTURE.md#run-phase-2)
+
+Choose **Save to Chrona account** to open the same WebDAV workspace automatically on new devices after signing in. The server encrypts the App Password on disk and sends it to the configured WebDAV server on your behalf. You can update or clear the saved profile in Settings. Direct WebDAV supports session-only access and optional browser storage.
 
 ## Google Drive setup
 

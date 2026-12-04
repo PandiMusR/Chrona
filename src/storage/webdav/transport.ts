@@ -1,4 +1,4 @@
-import { davAuthorization, davBase, davSegments, davTargetBase, davUrl } from '../../../shared/dav-paths'
+import { davAccount, davAuthorization, davBase, davSegments, davTargetBase, davUrl, validDavCredentials } from '../../../shared/dav-paths'
 import type { DavMethod } from '../../../shared/dav-paths'
 import { StorageError } from '../provider'
 import type { StoragePath } from '../provider'
@@ -9,6 +9,7 @@ export interface WebDAVProfile {
   username: string
   appPassword: string
   proxyTarget?: string
+  useAccount?: boolean
   trustLastModified?: boolean
 }
 
@@ -16,8 +17,7 @@ export function normalizeProfile(profile: WebDAVProfile): WebDAVProfile {
   const baseUrl = davBase(profile.baseUrl).href
   const rootPath = '/' + davSegments(profile.rootPath.trim()).join('/')
   const username = profile.username.trim()
-  if (!username || /[:\u0000-\u001f\u007f]/u.test(username) || !profile.appPassword ||
-    new TextEncoder().encode(username + ':' + profile.appPassword).length > 2048) {
+  if (profile.useAccount ? !profile.proxyTarget || !!profile.appPassword : !validDavCredentials(username, profile.appPassword)) {
     throw new Error('Enter a valid WebDAV username and app password.')
   }
   return { ...profile, baseUrl, rootPath, username }
@@ -36,14 +36,16 @@ export class DavTransport {
   readonly base: URL
   readonly root: readonly string[]
   private readonly profile: WebDAVProfile
-  private readonly authorization: string
+  private readonly authorization?: string
 
   constructor(profile: WebDAVProfile, private readonly send: typeof fetch = (input, init) => fetch(input, init)) {
     this.profile = normalizeProfile(profile)
     this.base = davBase(this.profile.baseUrl)
     this.root = [...davSegments(this.base.pathname, true), ...davSegments(this.profile.rootPath)]
-    const bytes = new TextEncoder().encode(this.profile.username + ':' + this.profile.appPassword)
-    this.authorization = 'Basic ' + btoa(String.fromCharCode(...bytes))
+    if (!this.profile.useAccount) {
+      const bytes = new TextEncoder().encode(this.profile.username + ':' + this.profile.appPassword)
+      this.authorization = 'Basic ' + btoa(String.fromCharCode(...bytes))
+    }
   }
 
   async request({ method, path, collection = false, headers, body, signal }: DavRequest) {
@@ -56,11 +58,12 @@ export class DavTransport {
       const pathSegments = [...davSegments(this.profile.rootPath), ...resource]
       url.searchParams.set('target', this.profile.proxyTarget)
       url.searchParams.set('path', pathSegments.join('/') + (collection ? '/' : ''))
-      outgoing.set(davAuthorization, this.authorization)
+      if (this.authorization) outgoing.set(davAuthorization, this.authorization)
+      else outgoing.set(davAccount, '1')
       outgoing.set(davTargetBase, this.base.href)
     } else {
       url = davUrl(this.base.origin, [...this.root, ...resource], collection)
-      outgoing.set('Authorization', this.authorization)
+      if (this.authorization) outgoing.set('Authorization', this.authorization)
     }
 
     const timeout = AbortSignal.timeout(35_000)

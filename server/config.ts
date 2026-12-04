@@ -59,7 +59,7 @@ export function loadIngressConfig(env: NodeJS.ProcessEnv): IngressConfig | undef
   const username = env.CHRONA_INGRESS_USERNAME
   const password = env.CHRONA_INGRESS_PASSWORD
   if (!username && !password) return undefined
-  if (!username?.trim() || !password || password.length < 16) {
+  if (!username?.trim() || username.length > 1024 || !password || password.length < 16 || password.length > 1024) {
     throw new Error('Set a Chrona ingress username and a password of at least 16 characters.')
   }
   const origin = new URL(env.CHRONA_PUBLIC_ORIGIN || 'http://localhost:8080')

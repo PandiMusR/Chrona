@@ -1,9 +1,10 @@
 import { Readable } from 'node:stream'
-import { DAV_METHODS, davAuthorization, davListingBody, davSegments, davTargetBase, davUrl, pathStartsWith } from '../shared/dav-paths.js'
+import { DAV_METHODS, davAccount, davAuthorization, davListingBody, davSegments, davTargetBase, davUrl, pathStartsWith } from '../shared/dav-paths.js'
 import type { DavMethod } from '../shared/dav-paths.js'
 import type { ProxyConfig } from './config.js'
 import { AddressDenied } from './upstream.js'
 import type { SendUpstream } from './upstream.js'
+import type { AccountStore } from './account-store.js'
 
 const listingLimit = 4 * 1024 * 1024
 const etag = /^"[!#-~-ÿ]*"$/u
@@ -50,8 +51,7 @@ function limitedBody(body: ReadableStream<Uint8Array>, maximum: number, signal: 
   })()
 }
 
-function writeHeaders(headers: Headers, method: DavMethod) {
-  const authorization = headers.get(davAuthorization)
+function writeHeaders(headers: Headers, method: DavMethod, authorization: string | null) {
   if (!authorization || authorization.length > 4096 || !/^Basic [A-Za-z0-9+/]+={0,2}$/u.test(authorization)) {
     throw new ProxyError(400, 'A WebDAV username and app password are required.')
   }
@@ -119,7 +119,7 @@ function outputStream(body: AsyncIterable<Uint8Array>, maximum: number, finish: 
   })
 }
 
-export function createProxy(config: ProxyConfig, send: SendUpstream) {
+export function createProxy(config: ProxyConfig, send: SendUpstream, account: AccountStore) {
   let minute = -1
   let requests = 0
   let active = 0
@@ -138,8 +138,9 @@ export function createProxy(config: ProxyConfig, send: SendUpstream) {
     if (request.headers.get(davTargetBase) !== target.baseUrl) return error(403, 'The WebDAV target configuration changed.')
     const rawPath = query.get('path')!
     let destination: URL
+    let parts: string[]
     try {
-      const parts = davSegments(rawPath)
+      parts = davSegments(rawPath)
       if (!pathStartsWith(parts, target.rootSegments)) return error(403, 'The resource is outside the configured root.')
       if (method === 'DELETE' && parts.length === target.rootSegments.length) {
         return error(403, 'The configured WebDAV root cannot be deleted.')
@@ -177,7 +178,24 @@ export function createProxy(config: ProxyConfig, send: SendUpstream) {
     timeout.addEventListener('abort', finish, { once: true })
     request.signal.addEventListener('abort', finish, { once: true })
     try {
-      const headers = writeHeaders(request.headers, method)
+      let authorization = request.headers.get(davAuthorization)
+      if (request.headers.has(davAccount)) {
+        if (request.headers.get(davAccount) !== '1' || authorization !== null) {
+          return error(400, 'Choose one WebDAV credential source.')
+        }
+        const saved = account.webdav
+        if (!saved || saved.proxyTarget !== target.id || saved.baseUrl !== target.baseUrl) {
+          return error(403, 'The saved WebDAV account does not cover this workspace.')
+        }
+        const savedRoot = davSegments(saved.rootPath)
+        if (!pathStartsWith(parts, savedRoot) || (method === 'DELETE' && parts.length === savedRoot.length)) {
+          return error(403, 'The saved WebDAV account does not cover this operation.')
+        }
+        const password = account.readWebDAVPassword()
+        if (!password) return error(403, 'The saved WebDAV account is unavailable.')
+        authorization = 'Basic ' + Buffer.from(saved.username + ':' + password).toString('base64')
+      }
+      const headers = writeHeaders(request.headers, method, authorization)
       const uploadLimit = method === 'PROPFIND' ? 16 * 1024 : config.maxFileBytes
       const length = lengthOf(request.headers.get('Content-Length'))
       if (length !== undefined && length > uploadLimit) return error(413, 'Request body exceeds the proxy limit.')

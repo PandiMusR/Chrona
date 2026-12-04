@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { PublicProxyTarget } from '../../shared/dav-paths'
+import type { AccountWebDAV, PublicProxyTarget } from '../../shared/dav-paths'
+import { accountProfile } from '../app/account'
+import { PasswordField } from '../app/PasswordField'
 import type { DriveAuthStatus } from '../storage/gdrive/auth'
 import type { DrivePreferences, StorageMode } from '../storage/gdrive/preferences'
 import { WebDAVProvider } from '../storage/webdav/provider'
@@ -21,7 +23,11 @@ interface Props {
   drivePreferences?: DrivePreferences
   driveStatus: DriveAuthStatus
   run(action: () => Promise<void>): void
-  onConnect(connection?: WebDAVConnection): Promise<void>
+  ingressSignIn: boolean
+  accountWebDAV?: AccountWebDAV
+  onConnect(connection?: WebDAVConnection, saveForAccount?: boolean): Promise<void>
+  onUseSavedWebDAV(saved: AccountWebDAV): Promise<void>
+  onClearSavedWebDAV(): Promise<void>
   onForget(): Promise<void>
   onDriveSignIn(preferences: DrivePreferences, clientId: string): Promise<void>
   onDriveSignOut(): void
@@ -30,10 +36,12 @@ interface Props {
 const emptyProfile: WebDAVProfile = { baseUrl: '', rootPath: '/', username: '', appPassword: '' }
 
 export function StorageSettings({ online, busy, connection, mode: initialMode, drivePreferences, driveStatus,
-  run, onConnect, onForget, onDriveSignIn, onDriveSignOut }: Props) {
+  run, onConnect, onForget, onDriveSignIn, onDriveSignOut, ingressSignIn, accountWebDAV, onUseSavedWebDAV,
+  onClearSavedWebDAV }: Props) {
   const [mode, setMode] = useState<StorageMode>(initialMode ?? (connection ? 'webdav' : drivePreferences ? 'gdrive' : 'local'))
   const [profile, setProfile] = useState(connection?.profile ?? emptyProfile)
   const [remember, setRemember] = useState(connection?.remember ?? false)
+  const [saveForAccount, setSaveForAccount] = useState(connection?.profile.useAccount ?? false)
   const [targets, setTargets] = useState<PublicProxyTarget[]>([])
   const [report, setReport] = useState('')
   const tested = useRef<{ profile: WebDAVProfile; provider: WebDAVProvider } | undefined>(undefined)
@@ -58,21 +66,36 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
   function chooseTarget(id: string) {
     const target = targets.find((candidate) => candidate.id === id)
     setReport('')
+    if (!target) setSaveForAccount(false)
     setProfile((current) => ({
       ...current, proxyTarget: target?.id,
       baseUrl: target?.baseUrl ?? current.baseUrl, rootPath: target?.root ?? current.rootPath,
     }))
   }
 
+  const canSaveForAccount = ingressSignIn && !!profile.proxyTarget
+  const reuseAccountPassword = canSaveForAccount && saveForAccount && !!accountWebDAV &&
+    accountWebDAV.proxyTarget === profile.proxyTarget && accountWebDAV.baseUrl === profile.baseUrl &&
+    accountWebDAV.rootPath === profile.rootPath.trim() && accountWebDAV.username === profile.username.trim() &&
+    !!accountWebDAV.trustLastModified === !!profile.trustLastModified
+
   async function check(activate: boolean) {
     setReport('')
-    const normalized = normalizeProfile(profile)
+    const account = canSaveForAccount && saveForAccount
+    const normalized = normalizeProfile({ ...profile, useAccount: reuseAccountPassword && !profile.appPassword })
     const previous = tested.current
     const provider = previous && JSON.stringify(previous.profile) === JSON.stringify(normalized)
       ? previous.provider : new WebDAVProvider(normalized)
     const result = await provider.testConnection()
-    tested.current = { profile: normalized, provider }
-    if (activate) await onConnect({ profile: normalized, provider, remember })
+    if (activate) {
+      await onConnect({ profile: normalized, provider, remember: !account && remember }, account)
+      if (account) {
+        setProfile({ ...normalized, appPassword: '', useAccount: true })
+        setRemember(false)
+        tested.current = undefined
+      }
+    }
+    if (!activate || !account) tested.current = { profile: normalized, provider }
     setReport(result.canReplace ? (activate ? 'WebDAV connected.' : 'Connection and conditional writes verified.') :
       'Connected. Existing files need a safe revision before they can be edited.')
   }
@@ -82,6 +105,31 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
       <dt>Storage</dt><dd>{connection ? 'WebDAV' : drivePreferences ? 'Google Drive' : 'Local workspace'}</dd>
       <dt>Connection</dt><dd>{online ? 'Online' : 'Offline'}</dd>
     </dl>
+    {accountWebDAV && <div className="storage-report">
+      <p>{connection?.profile.useAccount ? 'Connected with credentials saved to your Chrona account.' :
+        'A WebDAV workspace is saved to your Chrona account.'}</p>
+      <div className="button-row">
+        {!connection?.profile.useAccount && <button type="button" className="button" disabled={busy}
+          onClick={() => run(async () => {
+            await onUseSavedWebDAV(accountWebDAV)
+            setMode('webdav')
+            setProfile(accountProfile(accountWebDAV))
+            setSaveForAccount(true)
+            setRemember(false)
+            setReport('WebDAV connected.')
+          })}>Use saved WebDAV</button>}
+        <button type="button" className="button" disabled={busy} onClick={() => run(async () => {
+          await onClearSavedWebDAV()
+          if (connection?.profile.useAccount) {
+            setMode('local')
+            setProfile(emptyProfile)
+          }
+          setSaveForAccount(false)
+          tested.current = undefined
+          setReport('Saved account credentials cleared.')
+        })}>Clear saved account credentials</button>
+      </div>
+    </div>}
     <div className="settings-form webdav-settings">
       <label>Storage provider
         <select value={mode} disabled={busy} onChange={(event) => {
@@ -97,6 +145,7 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
       {mode === 'local' && (connection || drivePreferences) && <button className="button" disabled={busy} onClick={() => run(async () => {
         await onConnect()
         setRemember(false)
+        setSaveForAccount(false)
         setProfile(emptyProfile)
         tested.current = undefined
         setReport('Local workspace active.')
@@ -127,15 +176,21 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
           <input value={profile.username} onChange={(event) => field('username', event.target.value)}
             autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={busy} required />
         </label>
-        <label>App Password
-          <input type="password" value={profile.appPassword} onChange={(event) => field('appPassword', event.target.value)}
-            autoComplete="off" disabled={busy} required />
-        </label>
-        <label className="settings-checkbox">
+        <PasswordField label="App Password" value={profile.appPassword}
+          onChange={(event) => field('appPassword', event.target.value)} autoComplete="off" disabled={busy}
+          required={!reuseAccountPassword} placeholder={reuseAccountPassword ? 'Leave blank to keep the saved password' : undefined} />
+        {canSaveForAccount && <label className="settings-checkbox">
+          <input type="checkbox" checked={saveForAccount} disabled={busy} onChange={(event) => {
+            setSaveForAccount(event.target.checked)
+            if (event.target.checked) setRemember(false)
+          }} />
+          Save to Chrona account
+        </label>}
+        {!saveForAccount && <label className="settings-checkbox">
           <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)} />
           Remember on this device
-        </label>
-        {remember && <p>The app password is stored in this browser. Scripts on this site can access it. On shared devices, use session-only access.</p>}
+        </label>}
+        {remember && !saveForAccount && <p>The app password is stored in this browser. Scripts on this site can access it. On shared devices, use session-only access.</p>}
         <details>
           <summary>Advanced WebDAV options</summary>
           <label className="settings-checkbox">
@@ -147,7 +202,7 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
         </details>
         <div className="button-row">
           <button type="button" className="button" disabled={busy} onClick={() => run(() => check(false))}>Test Connection</button>
-          <button className="button primary" disabled={busy}>Use WebDAV</button>
+          <button className="button primary" disabled={busy}>{saveForAccount ? 'Save and use WebDAV' : 'Use WebDAV'}</button>
           {connection?.remember && <button type="button" className="button" disabled={busy} onClick={() => run(async () => {
             await onForget()
             setRemember(false)

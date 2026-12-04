@@ -4,6 +4,7 @@ dist
 server-build
 playwright-report
 test-results
+.chrona-data
 .env
 .env.*
 !.env.example

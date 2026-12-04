@@ -1,6 +1,8 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp } from '../server/app'
+import { AccountStore } from '../server/account-store'
 import { loadIngressConfig, loadProxyConfig } from '../server/config'
+import { temporaryAccount } from './fixtures/account'
 
 const origin = 'https://chrona.test'
 const credentials = { username: 'chrona', password: 'test-ingress-password' }
@@ -16,7 +18,9 @@ function login(app: ReturnType<typeof createApp>, fields = credentials, formOrig
   })
 }
 
-afterEach(() => vi.restoreAllMocks())
+let fixture: Awaited<ReturnType<typeof temporaryAccount>>
+beforeEach(async () => { fixture = await temporaryAccount(credentials.password) })
+afterEach(async () => { vi.restoreAllMocks(); await fixture.close() })
 
 it('enables native sign-in without a proxy and requires complete ingress configuration', async () => {
   expect(loadIngressConfig({ CHRONA_INGRESS_USERNAME: '', CHRONA_INGRESS_PASSWORD: '' })).toBeUndefined()
@@ -26,7 +30,7 @@ it('enables native sign-in without a proxy and requires complete ingress configu
     CHRONA_PROXY_TARGETS: JSON.stringify([{ id: 'dav', label: 'DAV', baseUrl: 'https://dav.test' }]),
   })).toThrow(/ingress login/)
 
-  const app = createApp(undefined, { ingress: loadIngressConfig(env) })
+  const app = createApp(undefined, { ingress: loadIngressConfig(env), account: fixture.account })
   const root = await app.request(origin + '/')
   expect(root.status).toBe(303)
   expect(root.headers.get('location')).toBe('/login')
@@ -42,9 +46,9 @@ it('enables native sign-in without a proxy and requires complete ingress configu
 })
 
 it('rejects invalid credentials and cross-origin or oversized sign-in requests', async () => {
-  const app = createApp(undefined, { ingress: loadIngressConfig(env) })
+  const app = createApp(undefined, { ingress: loadIngressConfig(env), account: fixture.account })
   expect((await login(app, credentials, 'https://other.test')).status).toBe(403)
-  expect((await login(app, { ...credentials, password: 'x'.repeat(9000) })).status).toBe(413)
+  expect((await login(app, { ...credentials, password: 'x'.repeat(17000) })).status).toBe(413)
   const bad = await login(app, { ...credentials, password: 'wrong-password' })
   expect(bad.status).toBe(401)
   expect(bad.headers.get('www-authenticate')).toBeNull()
@@ -55,7 +59,7 @@ it('rejects invalid credentials and cross-origin or oversized sign-in requests',
 })
 
 it('issues a signed HTTPS session and revokes it on sign-out', async () => {
-  const app = createApp(undefined, { ingress: loadIngressConfig(env) })
+  const app = createApp(undefined, { ingress: loadIngressConfig(env), account: fixture.account })
   const response = await login(app)
   const setCookie = response.headers.get('set-cookie')!
   expect(setCookie).toMatch(/^__Host-chrona_session=/u)
@@ -84,7 +88,7 @@ it('issues a signed HTTPS session and revokes it on sign-out', async () => {
 
 it('expires sessions on the server and allows cookies on loopback HTTP', async () => {
   const local = 'http://localhost:8080'
-  const app = createApp(undefined, { ingress: loadIngressConfig({ ...env, CHRONA_PUBLIC_ORIGIN: '' }) })
+  const app = createApp(undefined, { ingress: loadIngressConfig({ ...env, CHRONA_PUBLIC_ORIGIN: '' }), account: fixture.account })
   const now = Date.now()
   vi.spyOn(Date, 'now').mockReturnValue(now)
   const response = await login(app, credentials, local)
@@ -96,3 +100,33 @@ it('expires sessions on the server and allows cookies on loopback HTTP', async (
   vi.mocked(Date.now).mockReturnValue(now + 12 * 60 * 60 * 1000)
   expect((await app.request(local + '/api/config', { headers })).status).toBe(401)
 })
+
+it('changes the sign-in password, rotates the current session and invalidates every old cookie', async () => {
+  const ingress = loadIngressConfig(env)
+  const app = createApp(undefined, { ingress, account: fixture.account })
+  const signin = async () => (await login(app)).headers.get('set-cookie')!.split(';')[0]!
+  const first = await signin()
+  const second = await signin()
+  const next = 'updated-sign-in-password'
+  const change = (cookie: string, fields = {}, requestOrigin = origin) =>
+    app.request(origin + '/api/account/password', {
+      method: 'POST', headers: { Cookie: cookie, Origin: requestOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword: credentials.password, newPassword: next, confirmation: next, ...fields }),
+    })
+  expect((await change('', {})).status).toBe(401)
+  expect((await change(first, {}, 'https://other.test')).status).toBe(403)
+  expect((await change(first, { confirmation: 'different' })).status).toBe(400)
+  expect((await change(first, { newPassword: 'short', confirmation: 'short' })).status).toBe(400)
+  expect((await change(first, { currentPassword: 'incorrect' })).status).toBe(403)
+  const response = await change(first)
+  expect(response.status).toBe(204)
+  const rotated = response.headers.get('set-cookie')!.split(';')[0]!
+  const config = (cookie: string) => app.request(origin + '/api/config', { headers: { Cookie: cookie } })
+  expect((await config(first)).status).toBe(401)
+  expect((await config(second)).status).toBe(401)
+  expect((await config(rotated)).status).toBe(200)
+  const reopened = await AccountStore.open(fixture.directory, credentials.password)
+  const restarted = createApp(undefined, { ingress, account: reopened })
+  expect((await login(restarted)).status).toBe(401)
+  expect((await login(restarted, { ...credentials, password: next })).status).toBe(303)
+}, 15_000)
