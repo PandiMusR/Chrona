@@ -2,8 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import { FormattingTools } from '../editor/FormattingTools'
 import type { EditorCommands } from '../editor/MarkdownEditor'
 import { AttachDialog } from '../features/AttachDialog'
+import { StorageOnboarding } from '../features/StorageOnboarding'
 import type { WebDAVConnection } from '../features/StorageSettings'
 import { usePwa } from '../pwa/usePwa'
+import { DriveApi } from '../storage/gdrive/api'
+import { DriveAuth } from '../storage/gdrive/auth'
+import { rememberedStorage, saveDrivePreferences, saveStorageChoice } from '../storage/gdrive/preferences'
+import type { DrivePreferences, StorageMode } from '../storage/gdrive/preferences'
+import { GDriveProvider, openDriveRoot } from '../storage/gdrive/provider'
 import { LocalProvider } from '../storage/local'
 import { fileName, messageFor } from '../storage/provider'
 import type { Revision, StoragePath } from '../storage/provider'
@@ -24,6 +30,15 @@ const Lightbox = lazy(() => import('../features/Lightbox'))
 const Settings = lazy(() => import('../features/Settings'))
 const local = new LocalProvider()
 const localFiles = new WorkspaceFiles(local)
+
+interface DriveConnection {
+  preferences: DrivePreferences
+  auth: DriveAuth
+  provider: GDriveProvider
+}
+
+const disconnected = () => 'signed-out' as const
+const noAuthSubscription = () => () => undefined
 
 interface Selection {
   workspace: Workspace
@@ -192,24 +207,41 @@ export function App() {
   const [loadError, setLoadError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [settings, setSettings] = useState(false)
+  const [initialMode, setInitialMode] = useState<StorageMode>()
   const [updateError, setUpdateError] = useState('')
   const [connection, setConnection] = useState<WebDAVConnection>()
+  const [drive, setDrive] = useState<DriveConnection>()
+  const [reconnecting, setReconnecting] = useState(false)
+  const [driveError, setDriveError] = useState('')
   const [files, setFiles] = useState(localFiles)
   const [storageReady, setStorageReady] = useState(false)
+  const [onboarding, setOnboarding] = useState<'choose' | 'reconnect'>()
   const sessions = useRef(new Map<StoragePath, NoteSession>())
   const pwa = usePwa()
   const active = open?.selection === selection ? open : undefined
+  const driveStatus = useSyncExternalStore(drive?.auth.subscribe ?? noAuthSubscription, drive?.auth.snapshot ?? disconnected)
 
   useEffect(() => {
     let cancelled = false
-    void rememberedConnection().then(async (profile) => {
-      if (!profile || cancelled) return
-      const { WebDAVProvider } = await import('../storage/webdav/provider')
+    void (async () => {
+      const choice = rememberedStorage()
+      if (choice === 'gdrive') {
+        if (!cancelled) setOnboarding('reconnect')
+        return
+      }
+      const profile = await rememberedConnection().catch(() => undefined)
       if (cancelled) return
-      const provider = new WebDAVProvider(profile)
-      setConnection({ profile, provider, remember: true })
-      setFiles(new WorkspaceFiles(provider))
-    }).catch(() => undefined).finally(() => { if (!cancelled) setStorageReady(true) })
+      if (profile) {
+        const { WebDAVProvider } = await import('../storage/webdav/provider')
+        if (cancelled) return
+        const provider = new WebDAVProvider(profile)
+        setConnection({ profile, provider, remember: true })
+        setFiles(new WorkspaceFiles(provider))
+      } else if (!choice) {
+        const roots = await local.list(null).catch(() => [])
+        if (!cancelled && roots.length === 0) setOnboarding('choose')
+      }
+    })().catch(() => undefined).finally(() => { if (!cancelled) setStorageReady(true) })
     return () => { cancelled = true }
   }, [])
 
@@ -225,7 +257,7 @@ export function App() {
   }, [preferences.timeZone])
 
   useEffect(() => {
-    if (!storageReady) return
+    if (!storageReady || onboarding) return
     const controller = new AbortController()
     setLoadError('')
     void files.openDay(selection.workspace, selection.date, preferences, selection.path, controller.signal)
@@ -241,7 +273,7 @@ export function App() {
         if (!controller.signal.aborted) setLoadError(messageFor(error))
       })
     return () => controller.abort()
-  }, [selection, preferences, refresh, files, storageReady])
+  }, [selection, preferences, refresh, files, storageReady, onboarding])
 
   useEffect(() => {
     function protectDraft(event: BeforeUnloadEvent) {
@@ -283,18 +315,31 @@ export function App() {
     setPreferences(value)
   }
 
-  async function changeStorage(next?: WebDAVConnection) {
+  async function flushBeforeSwitch() {
     const pending = [...sessions.current.values()]
     await Promise.all(pending.map((session) => session.flush()))
     if (pending.some((session) => session.unsaved)) {
       throw new Error('Resolve unsaved notes before switching storage.')
     }
-    if (next?.remember || connection?.remember) await rememberConnection(next?.remember ? next.profile : undefined)
+  }
+
+  function switchFiles(next: WorkspaceFiles, choice: StorageMode) {
     sessions.current.clear()
     setOpen(undefined)
     setSelection((current) => ({ ...current, path: undefined }))
+    setFiles(next)
+    setOnboarding(undefined)
+    saveStorageChoice(choice)
+  }
+
+  async function changeStorage(next?: WebDAVConnection) {
+    await flushBeforeSwitch()
+    if (next?.remember || connection?.remember) await rememberConnection(next?.remember ? next.profile : undefined)
+    drive?.auth.signOut()
+    setDrive(undefined)
+    setDriveError('')
     setConnection(next)
-    setFiles(next ? new WorkspaceFiles(next.provider) : localFiles)
+    switchFiles(next ? new WorkspaceFiles(next.provider) : localFiles, next ? 'webdav' : 'local')
   }
 
   async function forgetConnection() {
@@ -302,10 +347,53 @@ export function App() {
     setConnection((current) => current && { ...current, remember: false })
   }
 
+  async function reconnectDrive(current: DriveConnection) {
+    setDriveError('')
+    await current.auth.signIn(async (token) => {
+      await openDriveRoot(new DriveApi(() => token), current.preferences.rootName, current.provider.rootId)
+    })
+    await Promise.all([...sessions.current.values()].map((session) => session.flush()))
+    if (!active || loadError) setRefresh((count) => count + 1)
+  }
+
+  async function connectDrive(preferences: DrivePreferences, clientId: string) {
+    if (drive && drive.preferences.rootName === preferences.rootName && drive.auth.clientId === clientId) {
+      await reconnectDrive(drive)
+      saveDrivePreferences(preferences)
+      setDrive({ ...drive, preferences })
+      return
+    }
+    const auth = new DriveAuth(clientId)
+    let rootId = ''
+    try {
+      await auth.signIn(async (token) => {
+        await flushBeforeSwitch()
+        rootId = await openDriveRoot(new DriveApi(() => token), preferences.rootName)
+      })
+      if (connection?.remember) await rememberConnection()
+      const provider = new GDriveProvider(rootId, new DriveApi(auth.token, auth.expire))
+      drive?.auth.signOut()
+      setConnection(undefined)
+      setDrive({ preferences, provider, auth })
+      setDriveError('')
+      saveDrivePreferences(preferences)
+      switchFiles(new WorkspaceFiles(provider), 'gdrive')
+    } catch (error) {
+      auth.signOut()
+      throw error
+    }
+  }
+
+  function openSettings(mode?: StorageMode) {
+    void active?.session.flush()
+    setInitialMode(mode)
+    setSettings(true)
+  }
+
   return <div className="app-shell">
     <header className="masthead">
       <div className="brand">Chrona</div>
-      <nav className="workspace-nav" aria-label="Workspaces">
+      <nav className="workspace-nav" aria-label="Workspaces" hidden={!!onboarding}>
         {(['Diary', 'Progress'] as const).map((workspace) => <button key={workspace} type="button"
           aria-label={workspace === 'Diary' ? 'Diary' : 'Progress Notes'}
           aria-pressed={selection.workspace === workspace} onClick={() => {
@@ -314,12 +402,16 @@ export function App() {
           {workspace}
         </button>)}
       </nav>
-      <button type="button" className="icon-button settings-button" aria-label="Settings" title="Settings" onClick={() => {
-        void active?.session.flush()
-        setSettings(true)
-      }}><Icon name="settings" /><span>Settings</span></button>
+      <button type="button" className="icon-button settings-button" aria-label="Settings" title="Settings"
+        onClick={() => openSettings()}><Icon name="settings" /><span>Settings</span></button>
     </header>
     <main className="main-content">
+      {onboarding ? <StorageOnboarding reconnect={onboarding === 'reconnect'} choose={(mode) => {
+        if (mode === 'local') {
+          saveStorageChoice('local')
+          setOnboarding(undefined)
+        } else openSettings(mode)
+      }} /> : <>
       <DateHeader date={selection.date} today={today} locale={preferences.locale}
         onDate={(date) => navigate({ ...selection, date, path: undefined })}
         onToday={() => navigate({ ...selection, date: dateAt(preferences.timeZone), path: undefined })} />
@@ -334,10 +426,18 @@ export function App() {
           await pwa.update()
         }}>Update app</button>
       </div>}
+      {drive && driveStatus !== 'connected' && <div className="update-bar drive-notice" role="status">
+        <span>{driveError || (driveStatus === 'expired' ? 'Your Google Drive session expired.' : 'Google Drive is signed out.')}</span>
+        <button className="button" disabled={reconnecting} onClick={async () => {
+          setReconnecting(true)
+          try { await reconnectDrive(drive) } catch (error) { setDriveError(messageFor(error)) }
+          finally { setReconnecting(false) }
+        }}>{reconnecting ? 'Signing in…' : 'Sign in again'}</button>
+      </div>}
       {loadError ? <div className="save-error" role="alert"><p>{loadError}</p>
         <button className="button" onClick={() => setRefresh((count) => count + 1)}>Retry opening note</button>
       </div> : active ? <NoteScreen key={active.session.snapshot().note.path} selection={selection}
-        session={active.session} paths={active.paths} preferences={preferences} files={files} remote={!!connection}
+        session={active.session} paths={active.paths} preferences={preferences} files={files} remote={!!connection || !!drive}
         chooseFile={(path) => navigate({ ...selection, path })}
         onCopy={(note) => {
           sessions.current.delete(active.session.snapshot().note.path)
@@ -347,12 +447,18 @@ export function App() {
           sessions.current.delete(path)
           setSelection({ ...selection, path: undefined })
         }} /> : <p className="muted" role="status">Opening note…</p>}
+      </>}
     </main>
     {settings && <Suspense fallback={<p className="note-notice" role="status">Opening settings…</p>}>
       <Settings onClose={() => setSettings(false)} preferences={preferences} onPreferences={changePreferences}
         theme={theme} onTheme={changeTheme} online={pwa.online} local={local}
         connection={connection} onConnect={changeStorage} onForget={forgetConnection}
-        onRestore={() => { if (!connection) setRefresh((count) => count + 1) }} requestInstall={pwa.requestInstall} />
+        initialMode={initialMode} drivePreferences={drive?.preferences} driveStatus={driveStatus}
+        onDriveSignIn={connectDrive} onDriveSignOut={() => {
+          drive?.auth.signOut()
+          setDriveError('')
+        }}
+        onRestore={() => { if (!connection && !drive) setRefresh((count) => count + 1) }} requestInstall={pwa.requestInstall} />
     </Suspense>}
   </div>
 }

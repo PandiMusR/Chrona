@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PublicProxyTarget } from '../../shared/dav-paths'
+import type { DriveAuthStatus } from '../storage/gdrive/auth'
+import type { DrivePreferences, StorageMode } from '../storage/gdrive/preferences'
 import { WebDAVProvider } from '../storage/webdav/provider'
 import { normalizeProfile } from '../storage/webdav/transport'
 import type { WebDAVProfile } from '../storage/webdav/transport'
+import { DriveSettings } from './DriveSettings'
 
 export interface WebDAVConnection {
   profile: WebDAVProfile
@@ -14,15 +17,21 @@ interface Props {
   online: boolean
   busy: boolean
   connection?: WebDAVConnection
+  mode?: StorageMode
+  drivePreferences?: DrivePreferences
+  driveStatus: DriveAuthStatus
   run(action: () => Promise<void>): void
   onConnect(connection?: WebDAVConnection): Promise<void>
   onForget(): Promise<void>
+  onDriveSignIn(preferences: DrivePreferences, clientId: string): Promise<void>
+  onDriveSignOut(): void
 }
 
 const emptyProfile: WebDAVProfile = { baseUrl: '', rootPath: '/', username: '', appPassword: '' }
 
-export function StorageSettings({ online, busy, connection, run, onConnect, onForget }: Props) {
-  const [mode, setMode] = useState(connection ? 'webdav' : 'local')
+export function StorageSettings({ online, busy, connection, mode: initialMode, drivePreferences, driveStatus,
+  run, onConnect, onForget, onDriveSignIn, onDriveSignOut }: Props) {
+  const [mode, setMode] = useState<StorageMode>(initialMode ?? (connection ? 'webdav' : drivePreferences ? 'gdrive' : 'local'))
   const [profile, setProfile] = useState(connection?.profile ?? emptyProfile)
   const [remember, setRemember] = useState(connection?.remember ?? false)
   const [targets, setTargets] = useState<PublicProxyTarget[]>([])
@@ -70,26 +79,33 @@ export function StorageSettings({ online, busy, connection, run, onConnect, onFo
 
   return <>
     <dl className="workspace-status">
-      <dt>Storage</dt><dd>{connection ? 'WebDAV' : 'Local workspace'}</dd>
+      <dt>Storage</dt><dd>{connection ? 'WebDAV' : drivePreferences ? 'Google Drive' : 'Local workspace'}</dd>
       <dt>Connection</dt><dd>{online ? 'Online' : 'Offline'}</dd>
     </dl>
-    <form className="settings-form webdav-settings" onSubmit={(event) => {
-      event.preventDefault()
-      if (mode === 'local') {
-        run(async () => { await onConnect(); setRemember(false); setProfile(emptyProfile); tested.current = undefined; setReport('Local workspace active.') })
-      } else run(() => check(true))
-    }}>
+    <div className="settings-form webdav-settings">
       <label>Storage provider
         <select value={mode} disabled={busy} onChange={(event) => {
           setReport('')
-          setMode(event.target.value === 'webdav' ? 'webdav' : 'local')
+          const value = event.target.value
+          setMode(value === 'webdav' || value === 'gdrive' ? value : 'local')
         }}>
           <option value="local">Local</option>
           <option value="webdav">WebDAV</option>
+          <option value="gdrive">Google Drive</option>
         </select>
       </label>
-      {mode === 'local' && connection && <button className="button" disabled={busy}>Use Local storage</button>}
-      {mode === 'webdav' && <>
+      {mode === 'local' && (connection || drivePreferences) && <button className="button" disabled={busy} onClick={() => run(async () => {
+        await onConnect()
+        setRemember(false)
+        setProfile(emptyProfile)
+        tested.current = undefined
+        setReport('Local workspace active.')
+      })}>Use Local storage</button>}
+    </div>
+      {mode === 'webdav' && <form className="settings-form" onSubmit={(event) => {
+        event.preventDefault()
+        run(() => check(true))
+      }}>
         {(targets.length > 0 || profile.proxyTarget) && <label>Connection route
           <select value={profile.proxyTarget ?? ''} disabled={busy} onChange={(event) => chooseTarget(event.target.value)}>
             <option value="">Direct WebDAV</option>
@@ -138,8 +154,9 @@ export function StorageSettings({ online, busy, connection, run, onConnect, onFo
             setReport('App password forgotten. The current WebDAV session stays connected.')
           })}>Forget credentials</button>}
         </div>
-      </>}
-    </form>
+      </form>}
+    {mode === 'gdrive' && <DriveSettings status={driveStatus} preferences={drivePreferences} busy={busy}
+      run={run} onSignIn={onDriveSignIn} onSignOut={onDriveSignOut} />}
     {report && <p className="storage-report" role="status">{report}</p>}
   </>
 }

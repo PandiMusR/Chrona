@@ -17,7 +17,8 @@
     "types": [
       "vite/client",
       "vite-plugin-pwa/client",
-      "node"
+      "node",
+      "google.accounts"
     ]
   },
   "include": [

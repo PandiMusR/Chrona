@@ -1,3 +1,4 @@
+import { startLocalIfNeeded } from './local-onboarding'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { startMockWebDAV } from '../fixtures/webdav'
@@ -19,6 +20,7 @@ test('connects WebDAV, resolves a remote conflict, remembers only on opt-in, and
     mock.setFile(notePath, '# The remote notebook')
     await page.clock.setFixedTime(new Date('2026-12-04T16:02:00Z'))
     await page.goto('/')
+    await startLocalIfNeeded(page)
     const editor = page.getByRole('textbox', { name: 'Markdown editor' })
     await editor.fill('# My local notebook')
     await expect(page.getByText('Saved', { exact: true })).toBeVisible()

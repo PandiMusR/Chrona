@@ -6,7 +6,8 @@ try {
   const config = loadProxyConfig(process.env)
   const port = Number(process.env.PORT || '8080')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT.')
-  const server = serve({ fetch: createApp(config).fetch, port, hostname: '0.0.0.0' }, ({ port }) => {
+  const server = serve({ fetch: createApp(config, { googleClientId: process.env.GOOGLE_CLIENT_ID }).fetch,
+    port, hostname: '0.0.0.0' }, ({ port }) => {
     console.info('Chrona listening on port %d. WebDAV proxy %s.', port, config ? 'enabled' : 'disabled')
   })
   server.on('error', () => {

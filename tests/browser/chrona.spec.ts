@@ -1,3 +1,4 @@
+import { startLocalIfNeeded } from './local-onboarding'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
@@ -13,6 +14,7 @@ function editor(page: Page) {
 async function openToday(page: Page) {
   await page.clock.setFixedTime(fixedTime)
   await page.goto('/')
+  await startLocalIfNeeded(page)
   await expect(editor(page)).toBeVisible()
 }
 

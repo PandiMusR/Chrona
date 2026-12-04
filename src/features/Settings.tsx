@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../app/Dialog'
 import type { Theme } from '../app/theme'
+import type { DriveAuthStatus } from '../storage/gdrive/auth'
+import type { DrivePreferences, StorageMode } from '../storage/gdrive/preferences'
 import type { LocalProvider, RestorePlan } from '../storage/local'
 import { ZipBackup } from '../storage/backup'
 import { messageFor } from '../storage/provider'
@@ -21,6 +23,11 @@ interface Props {
   online: boolean
   local: LocalProvider
   connection?: WebDAVConnection
+  initialMode?: StorageMode
+  drivePreferences?: DrivePreferences
+  driveStatus: DriveAuthStatus
+  onDriveSignIn(preferences: DrivePreferences, clientId: string): Promise<void>
+  onDriveSignOut(): void
   onConnect(connection?: WebDAVConnection): Promise<void>
   onForget(): Promise<void>
   onRestore(): void
@@ -28,7 +35,8 @@ interface Props {
 }
 
 export default function Settings({ onClose, preferences, onPreferences, theme, onTheme, online, local,
-  connection, onConnect, onForget, onRestore, requestInstall }: Props) {
+  connection, initialMode, drivePreferences, driveStatus, onDriveSignIn, onDriveSignOut,
+  onConnect, onForget, onRestore, requestInstall }: Props) {
   const [locale, setLocale] = useState(preferences.locale)
   const [timeZone, setTimeZone] = useState(preferences.timeZone)
   const [persistence, setPersistence] = useState<Persistence>('unknown')
@@ -63,7 +71,28 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
     onClose()
   }
 
+  const remote = !!connection || !!drivePreferences
+  const workspace = <section className="settings-section">
+    <h3>Workspace</h3>
+    <StorageSettings online={online} connection={connection} busy={busy} run={(action) => void handle(action)}
+      mode={initialMode} drivePreferences={drivePreferences} driveStatus={driveStatus}
+      onConnect={onConnect} onForget={onForget} onDriveSignIn={onDriveSignIn} onDriveSignOut={onDriveSignOut} />
+    {!remote && <p>{{
+      unknown: 'Checking device storage…',
+      granted: 'Persistent storage is enabled for this browser.',
+      'best-effort': 'Browser storage is active. Export a ZIP to keep a separate backup.',
+      unavailable: 'This browser cannot report persistent storage. Export a ZIP to keep a separate backup.',
+    }[persistence]}</p>}
+    {!remote && persistence === 'best-effort' && navigator.storage?.persist &&
+      <button className="button" disabled={busy} onClick={() => void handle(async () => {
+        const granted = await navigator.storage.persist()
+        setPersistence(granted ? 'granted' : 'best-effort')
+        setNotice(granted ? 'Persistent storage enabled.' : 'The browser kept storage in best-effort mode.')
+      })}>Request persistent storage</button>}
+  </section>
+
   return <Dialog title="Settings" onClose={close} busy={busy}>
+    {initialMode && workspace}
     <fieldset className="settings-section">
       <legend>Theme</legend>
       <div className="theme-choices">
@@ -100,25 +129,9 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
         <button className="button" disabled={busy}>Save preferences</button>
       </form>
     </section>
+    {!initialMode && workspace}
     <section className="settings-section">
-      <h3>Workspace</h3>
-      <StorageSettings online={online} connection={connection} busy={busy} run={(action) => void handle(action)}
-        onConnect={onConnect} onForget={onForget} />
-      {!connection && <p>{{
-        unknown: 'Checking device storage…',
-        granted: 'Persistent storage is enabled for this browser.',
-        'best-effort': 'Browser storage is active. Export a ZIP to keep a separate backup.',
-        unavailable: 'This browser cannot report persistent storage. Export a ZIP to keep a separate backup.',
-      }[persistence]}</p>}
-      {!connection && persistence === 'best-effort' && navigator.storage?.persist &&
-        <button className="button" disabled={busy} onClick={() => void handle(async () => {
-          const granted = await navigator.storage.persist()
-          setPersistence(granted ? 'granted' : 'best-effort')
-          setNotice(granted ? 'Persistent storage enabled.' : 'The browser kept storage in best-effort mode.')
-        })}>Request persistent storage</button>}
-    </section>
-    <section className="settings-section">
-      <h3>{connection ? 'Local ZIP backup' : 'ZIP backup'}</h3>
+      <h3>{remote ? 'Local ZIP backup' : 'ZIP backup'}</h3>
       <div className="button-row">
         <button className="button" disabled={busy} onClick={() => void handle(async () => {
           downloadBlob(await backup.export(), 'Chrona-' + dateAt(preferences.timeZone) + '.zip')

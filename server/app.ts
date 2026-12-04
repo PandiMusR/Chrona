@@ -7,7 +7,7 @@ import { createProxy } from './proxy.js'
 import { createUpstream } from './upstream.js'
 import type { SendUpstream } from './upstream.js'
 
-export function createApp(config?: ProxyConfig, options: { staticRoot?: string; send?: SendUpstream } = {}) {
+export function createApp(config?: ProxyConfig, options: { staticRoot?: string; send?: SendUpstream; googleClientId?: string } = {}) {
   const app = new Hono()
 
   if (config) {
@@ -19,6 +19,10 @@ export function createApp(config?: ProxyConfig, options: { staticRoot?: string; 
     const proxy = createProxy(config, options.send ?? createUpstream())
     app.all('/api/webdav-proxy', (c) => proxy(c.req.raw))
   }
+  app.get('/api/config', (c) => {
+    c.header('Cache-Control', 'no-store')
+    return c.json({ googleClientId: options.googleClientId?.trim() || '' })
+  })
   app.all('/api/*', (c) => c.body(null, 404, { 'Cache-Control': 'no-store' }))
 
   const root = options.staticRoot ?? './dist'

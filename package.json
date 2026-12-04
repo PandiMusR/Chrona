@@ -41,6 +41,7 @@
   "devDependencies": {
     "@playwright/test": "1.65.2",
     "@tailwindcss/vite": "4.3.5",
+    "@types/google.accounts": "0.0.18",
     "@types/mdast": "4.0.4",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
@@ -53,5 +54,6 @@
     "vite-plugin-pwa": "2.0.0",
     "vitest": "5.1.2",
     "workbox-build": "7.4.1"
-  }
+  },
+  "license": "MIT"
 }

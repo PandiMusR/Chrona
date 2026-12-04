@@ -351,3 +351,16 @@ button:disabled { cursor: default; opacity: .48; }
 .webdav-settings summary { cursor: pointer; font-size: .875rem; color: var(--muted); }
 .webdav-settings details p, .webdav-settings details label { margin-top: 7px; }
 .storage-report { margin-top: 8px; }
+
+.storage-onboarding { max-width: 32rem; margin-block: clamp(1rem, 10dvh, 5rem) 2rem; }
+.storage-onboarding h1 { font: 600 clamp(1.55rem, 4vw, 2.1rem)/1.2 Georgia, "Times New Roman", serif; letter-spacing: -.035em; }
+.storage-onboarding > p { margin-top: .6rem; color: var(--muted); }
+.storage-choices { margin-block: 1.5rem; border-block: 1px solid var(--border); }
+.storage-choices li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding-block: 1rem; }
+.storage-choices li + li { border-top: 1px solid var(--border); }
+.storage-choices strong { font-size: .95rem; }
+.storage-choices p { margin-top: .2rem; color: var(--muted); font-size: .875rem; }
+.drive-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+@media (max-width: 430px) {
+  .storage-choices li { align-items: flex-start; flex-direction: column; gap: .55rem; }
+}

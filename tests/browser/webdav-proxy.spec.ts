@@ -1,3 +1,4 @@
+import { startLocalIfNeeded } from './local-onboarding'
 import { once } from 'node:events'
 import { serve } from '@hono/node-server'
 import { expect, test } from '@playwright/test'
@@ -28,6 +29,7 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     const page = await context.newPage()
     await page.clock.setFixedTime(new Date('2026-12-04T16:02:00Z'))
     await page.goto(origin + '/')
+    await startLocalIfNeeded(page)
     const editor = page.getByRole('textbox', { name: 'Markdown editor' })
     await expect(editor).toBeVisible()
     await page.getByRole('button', { name: 'Settings' }).click()

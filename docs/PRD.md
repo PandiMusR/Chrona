@@ -12,6 +12,8 @@ Chrona is an open-source, mobile-first diary and daily progress PWA for personal
 
 ## Core flows
 
+First-run onboarding offers Local (Offline), WebDAV, or Google Drive. Local opens the editor in one click. The cloud options open setup in Settings. Returning users keep their selected workspace or sign in again to reopen Drive.
+
 1. **Open a day.** Start in Diary on today’s date. Use the date picker or previous/next day controls and switch between Diary and Progress without changing the selected date. Opening an empty day shows an editable template. The file is created on the first edit or explicit **+ New Entry** action.
 2. **Write a diary entry.** **+ New Entry** appends the current time below the last diary entry and above the attachment block. The editor focuses the blank line under the heading. Repeated actions in one minute may produce identical headings. Save edits automatically and show pending, saved, or failed state.
 3. **Write progress notes.** Use the raw Markdown editor and a GFM preview for checklists, headings, fenced code, and tables. A preview checkbox changes its corresponding source marker and enters the save queue immediately, bypassing the typing debounce. Keep both views in sync and preserve unrelated source text.
@@ -53,6 +55,8 @@ On a stale revision, pause saves for that note and keep the local draft editable
 Show quota, permission, and network failures as actionable save errors. Preserve the draft while the app stays open and offer retry. WebDAV is online-first and pauses saves during a connection loss.
 
 Phase 2 defaults to session-only WebDAV credentials. Nextcloud users can opt in to **Remember on this device** for an app password and can forget it from Settings.
+
+Google Drive uses per-file access to a dedicated Chrona folder. The editor prompts for sign-in again after token expiry and keeps unsaved drafts available. Chrona reports duplicate names and detects revision changes before writes. See the [Drive write conditions](./ARCHITECTURE.md#drive-write-conditions) for concurrency limits.
 
 ## MVP acceptance
 
