@@ -50,7 +50,7 @@ export function MarkdownEditor({ value, onChange, disabled, hidden, cursor, ref 
           markdownPresentation,
           EditorView.lineWrapping,
           editable.current.of(EditorView.editable.of(!disabled)),
-          EditorView.contentAttributes.of({ 'aria-label': 'Markdown editor', 'aria-multiline': 'true', spellcheck: 'true' }),
+          EditorView.contentAttributes.of({ 'aria-label': 'Markdown editor', 'aria-multiline': 'true', spellcheck: 'false' }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalEdit))) {
               const edited = update.state.doc.toString()

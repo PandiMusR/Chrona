@@ -73,7 +73,10 @@ it('issues a signed HTTPS session and revokes it on sign-out', async () => {
   expect(await (await api(cookie)).json()).toMatchObject({ ingressSignIn: true })
   expect((await app.request(origin + '/api/webdav-targets', { headers: { Cookie: cookie } })).status).toBe(404)
   // Keep the real signed session ID and alter its signature.
-  const altered = cookie.replace(/\.[A-Za-z0-9]/u, (match) => match === '.A' ? '.B' : '.A')
+  const signatureStart = cookie.lastIndexOf('.') + 1
+  const signature = decodeURIComponent(cookie.slice(signatureStart))
+  const alteredSignature = (signature.startsWith('A') ? 'B' : 'A') + signature.slice(1)
+  const altered = cookie.slice(0, signatureStart) + encodeURIComponent(alteredSignature)
   expect(altered).not.toBe(cookie)
   expect((await api(altered)).status).toBe(401)
   expect((await app.request(origin + '/logout', {

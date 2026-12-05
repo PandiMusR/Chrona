@@ -189,7 +189,8 @@ button:disabled { cursor: default; opacity: .48; }
   caret-color: var(--ink);
   font: 1.0625rem/1.7 var(--sans);
 }
-.markdown-source .cm-line { padding-inline: 0; }
+/* CodeMirror centers the drawn caret on the text edge inside the scroller. */
+.markdown-source .cm-line { padding-inline: 3px; }
 .markdown-source .cm-line.cm-md-heading { font-weight: 650; letter-spacing: -.021em; }
 .markdown-source .cm-line.cm-md-heading-1 { font-size: 1.52rem; letter-spacing: -.034em; }
 .markdown-source .cm-line.cm-md-heading-2 { font-size: 1.2rem; }
