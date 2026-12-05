@@ -83,22 +83,24 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
       .toBe('Basic ' + Buffer.from('alex:test-app-password').toString('base64'))
     mock.setIntercept((entry, reply) => {
       if (entry.path === note && entry.method === 'PUT') {
-        reply.writeHead(503).end()
+        reply.writeHead(423).end()
         return true
       }
     })
     await editor.fill('# A new draft')
+    await expect(page.getByRole('alert')).toContainText('Close it in Nextcloud Text or unlock it on the server, then retry.')
     await page.getByRole('button', { name: 'Settings' }).click()
     await settings.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(settings.getByRole('alert')).toHaveText('Resolve unsaved notes before signing out.')
     await settings.getByRole('button', { name: 'Close' }).click()
     await expect(editor).toContainText('A new draft')
     mock.setIntercept(undefined)
-    await editor.fill('# Saved after retry')
+    await page.getByRole('button', { name: 'Retry save' }).click()
     await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+    expect(mock.files.get(note)?.bytes.toString()).toBe('# A new draft')
     await page.reload()
     await expect(editor).toBeVisible()
-    await expect(editor).not.toContainText('Saved after retry')
+    await expect(editor).not.toContainText('A new draft')
     await page.evaluate(async () => { await navigator.serviceWorker.ready })
     await page.getByRole('button', { name: 'Settings' }).click()
     await settings.getByRole('button', { name: 'Sign out', exact: true }).click()
@@ -150,6 +152,8 @@ test('opens a saved account workspace on a fresh device and manages the account 
     await expect(settings.getByText('WebDAV connected.', { exact: true })).toBeVisible()
     await expect(settings.getByLabel('App Password', { exact: true })).toHaveValue('')
 
+    // A browser can report offline even while reaching the proxy successfully.
+    await fresh.addInitScript(() => Object.defineProperty(navigator, 'onLine', { get: () => false }))
     const other = await fresh.newPage()
     const proxyCall = other.waitForRequest((incoming) => incoming.url().includes('/api/webdav-proxy?'))
     await signIn(other, origin)
@@ -161,6 +165,7 @@ test('opens a saved account workspace on a fresh device and manages the account 
 
     await other.getByRole('button', { name: 'Settings' }).click()
     const accountSettings = other.getByRole('dialog', { name: 'Settings' })
+    await expect(accountSettings.getByRole('definition').filter({ hasText: /^Connected$/u })).toBeVisible()
     const header = accountSettings.locator('header')
     const initialTop = (await header.boundingBox())!.y
     await accountSettings.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight })

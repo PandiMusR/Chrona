@@ -48,7 +48,7 @@ export interface StorageProvider {
     guards?: readonly DirectoryGuard[]): Promise<readonly (Revision | null)[]>
 }
 
-type ErrorCode = 'conflict' | 'not-found' | 'offline' | 'unauthorized' | 'quota' | 'unsupported-condition' | 'io'
+type ErrorCode = 'conflict' | 'not-found' | 'offline' | 'unauthorized' | 'locked' | 'quota' | 'unsupported-condition' | 'io'
 
 export class StorageError extends Error {
   constructor(readonly code: ErrorCode, message: string, readonly path?: StoragePath) {

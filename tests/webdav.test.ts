@@ -85,6 +85,43 @@ it('only opts into Last-Modified conditions when configured and obtains a revisi
   expect(revision).not.toBe(note.revision)
 })
 
+it('confirms a weakened GET tag with a file PROPFIND before using it in If-Match', async () => {
+  const file = mock.setFile(remotePath, '# Original')
+  mock.setIntercept((request, reply) => {
+    if (request.path === remotePath && request.method === 'GET') {
+      reply.writeHead(200, { ETag: 'W/' + file.etag, 'OC-ETag': 'W/' + file.etag }).end(file.bytes)
+      return true
+    }
+  })
+  const dav = provider()
+  const snapshot = await dav.read(path)
+  expect(await snapshot.bytes.text()).toBe('# Original')
+  expect(snapshot.revision).toBe(file.etag)
+  expect(mock.requests.at(-1)).toMatchObject({ path: remotePath, method: 'PROPFIND', headers: { depth: '0' } })
+  await dav.write({ path, bytes: new Blob(['# Updated']), condition: { kind: 'replace', expected: snapshot.revision! } })
+  expect(mock.requests.findLast((request) => request.path === remotePath && request.method === 'PUT')?.headers['if-match'])
+    .toBe(file.etag)
+  // The intercepted GET still returns the original bytes as a cached CDN might.
+  expect((await dav.read(path)).revision).toBeNull()
+})
+
+it('reports locked writes and deletes so the user can close or unlock the file and retry', async () => {
+  mock.setFile(remotePath, '# Original')
+  mock.setIntercept((request, reply) => {
+    if (request.path === remotePath && (request.method === 'PUT' || request.method === 'DELETE')) {
+      reply.writeHead(423).end()
+      return true
+    }
+  })
+  const dav = provider()
+  const { revision } = await dav.read(path)
+  const locked = { code: 'locked', path, message: /locked on the WebDAV server.*Nextcloud Text.*retry/u }
+  await expect(dav.write({ path, bytes: new Blob(['# Draft']), condition: { kind: 'replace', expected: revision! } }))
+    .rejects.toMatchObject(locked)
+  await expect(dav.delete(path, { kind: 'delete', expected: revision! })).rejects.toMatchObject(locked)
+  expect(mock.files.get(remotePath)?.bytes.toString()).toBe('# Original')
+})
+
 it('retries the link save after an attachment has uploaded, without creating another file', async () => {
   const dav = provider()
   const files = new WorkspaceFiles(dav)

@@ -55,6 +55,7 @@ function writeHeaders(headers: Headers, method: DavMethod, authorization: string
   if (!authorization || authorization.length > 4096 || !/^Basic [A-Za-z0-9+/]+={0,2}$/u.test(authorization)) {
     throw new ProxyError(400, 'A WebDAV username and app password are required.')
   }
+  // Request identity upstream, including for GET and HEAD, regardless of the browser's encodings.
   const result: Record<string, string> = { authorization, 'accept-encoding': 'identity' }
   if (method === 'PROPFIND') {
     const depth = headers.get('Depth')
@@ -238,7 +239,7 @@ export function createProxy(config: ProxyConfig, send: SendUpstream, account: Ac
         'Content-Security-Policy': "sandbox; default-src 'none'",
         'X-Content-Type-Options': 'nosniff',
       })
-      for (const name of ['content-type', 'etag', 'last-modified', 'retry-after']) {
+      for (const name of ['content-type', 'etag', 'oc-etag', 'last-modified', 'retry-after']) {
         const value = upstreamValue(upstream.headers[name])
         if (value) responseHeaders.set(name, value)
       }

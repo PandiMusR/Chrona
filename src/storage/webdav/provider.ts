@@ -8,8 +8,15 @@ import type { WebDAVProfile } from './transport'
 const strongETag = /^"[\x21\x23-\x7e\x80-\xff]*"$/u
 const httpDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/u
 
-function revisionOf(etag: string | null | undefined, modified: string | null | undefined, trustTime: boolean) {
-  if (etag && strongETag.test(etag)) return etag as Revision
+function strongRevision(etag: string | null | undefined): Revision | null {
+  return etag && strongETag.test(etag) ? etag as Revision : null
+}
+
+function headerRevision(headers: Headers) {
+  return strongRevision(headers.get('ETag')) ?? strongRevision(headers.get('OC-ETag'))
+}
+
+function lastModifiedRevision(modified: string | null | undefined, trustTime: boolean) {
   if (trustTime && modified && httpDate.test(modified) && Number.isFinite(Date.parse(modified))) {
     return ('last-modified:' + modified) as Revision
   }
@@ -31,6 +38,8 @@ function failed(status: number, path: StoragePath | null, conditional = false): 
   }
   if (status === 404 || status === 410) return new StorageError('not-found', 'The WebDAV file or folder is missing.', file)
   if (status === 401 || status === 403) return new StorageError('unauthorized', 'WebDAV denied access. Check the app password and folder permissions.', file)
+  if (status === 423) return new StorageError('locked',
+    'This file is locked on the WebDAV server. Close it in Nextcloud Text or unlock it on the server, then retry.', file)
   if (status === 507) return new StorageError('quota', 'The WebDAV server is out of storage.', file)
   if (status === 413) return new StorageError('quota', 'The file exceeds the WebDAV upload limit.', file)
   if ([408, 502, 503, 504].includes(status)) return new StorageError('offline', 'WebDAV is temporarily unavailable. Try again when connected.', file)
@@ -62,9 +71,9 @@ export class WebDAVProvider implements StorageProvider {
     this.trustTime = profile.trustLastModified === true
   }
 
-  private async listing(path: StoragePath | null, depth: '0' | '1', signal?: AbortSignal) {
+  private async properties(path: StoragePath | null, depth: '0' | '1', collection: boolean, signal?: AbortSignal) {
     const response = await this.transport.request({
-      method: 'PROPFIND', path, collection: true, headers: { Depth: depth, 'Content-Type': 'application/xml' },
+      method: 'PROPFIND', path, collection, headers: { Depth: depth, 'Content-Type': 'application/xml' },
       body: davListingBody, signal,
     })
     if (response.status !== 207) {
@@ -72,7 +81,12 @@ export class WebDAVProvider implements StorageProvider {
       if ((response.status === 404 || response.status === 410) && path) return null
       throw failed(response.status, path)
     }
-    const resources = await parseMultiStatus(response, this.transport.base.origin, this.transport.root, path)
+    return parseMultiStatus(response, this.transport.base.origin, this.transport.root, path)
+  }
+
+  private async listing(path: StoragePath | null, depth: '0' | '1', signal?: AbortSignal) {
+    const resources = await this.properties(path, depth, true, signal)
+    if (!resources) return null
     const collection = resources.find((resource) => resource.path === path)
     if (collection?.status === 404 || collection?.status === 410) {
       if (path) return null
@@ -93,7 +107,7 @@ export class WebDAVProvider implements StorageProvider {
       const size = Number(item.size)
       entries.set(path, item.collection ? { kind: 'directory', path } : {
         kind: 'file', path, size: Number.isSafeInteger(size) && size >= 0 ? size : 0,
-        revision: revisionOf(item.etag, item.lastModified, this.trustTime),
+        revision: strongRevision(item.etag) ?? lastModifiedRevision(item.lastModified, this.trustTime),
       })
     }
     return [...entries.values()].sort((a, b) => a.path.localeCompare(b.path))
@@ -105,13 +119,29 @@ export class WebDAVProvider implements StorageProvider {
       release(response)
       throw failed(response.status, path)
     }
-    const revision = revisionOf(response.headers.get('ETag'), response.headers.get('Last-Modified'), this.trustTime)
+    let bytes: Blob
     try {
-      return { bytes: await response.blob(), revision }
+      bytes = await response.blob()
     } catch {
       signal?.throwIfAborted()
       throw new StorageError('offline', 'The WebDAV download was interrupted.', path)
     }
+    let revision = headerRevision(response.headers)
+    const etag = response.headers.get('ETag')
+    const weakened = etag?.startsWith('W/') ? strongRevision(etag.slice(2)) : null
+    if (!revision && weakened) {
+      const resources = await this.properties(path, '0', false, signal).catch(() => null)
+      signal?.throwIfAborted()
+      // A newer PROPFIND revision must never be paired with older GET bytes.
+      if (resources?.some((item) => item.path === path && item.status === 200 && !item.collection && item.etag === weakened)) {
+        revision = weakened
+      }
+    }
+    return { bytes, revision: revision ?? lastModifiedRevision(response.headers.get('Last-Modified'), this.trustTime) }
+  }
+
+  async checkReachability(signal?: AbortSignal) {
+    await this.listing(null, '0', signal)
   }
 
   private async ensureParents(path: StoragePath, signal?: AbortSignal) {
@@ -166,6 +196,7 @@ export class WebDAVProvider implements StorageProvider {
       for (const check of checks) {
         const response = await this.transport.request({ path, ...check })
         release(response)
+        if (response.status === 423) throw failed(423, path)
         if (response.status !== 412) {
           throw new StorageError('unsupported-condition', 'This server does not reliably enforce conditional WebDAV writes.')
         }
@@ -186,6 +217,7 @@ export class WebDAVProvider implements StorageProvider {
             if (![200, 204, 404, 410].includes(cleanup.status)) throw failed(cleanup.status, path)
           }
         } catch (error) {
+          if (!originalError && error instanceof StorageError && error.code === 'locked') throw error
           if (!originalError && !(error instanceof StorageError && error.code === 'not-found')) {
             throw new StorageError('io', 'WebDAV could not remove its connection test file.')
           }
@@ -222,7 +254,7 @@ export class WebDAVProvider implements StorageProvider {
       if (error.code === 'offline') return this.recoverWrite(file, error, signal)
       throw error
     }
-    const revision = revisionOf(response.headers.get('ETag'), response.headers.get('Last-Modified'), this.trustTime)
+    const revision = headerRevision(response.headers) ?? lastModifiedRevision(response.headers.get('Last-Modified'), this.trustTime)
     if (revision) return revision
     let readback: FileSnapshot
     try {

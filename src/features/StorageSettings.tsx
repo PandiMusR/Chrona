@@ -44,7 +44,22 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
   const [saveForAccount, setSaveForAccount] = useState(connection?.profile.useAccount ?? false)
   const [targets, setTargets] = useState<PublicProxyTarget[]>([])
   const [report, setReport] = useState('')
+  const [accountStatus, setAccountStatus] = useState('Checking…')
   const tested = useRef<{ profile: WebDAVProfile; provider: WebDAVProvider } | undefined>(undefined)
+  const accountProvider = connection?.profile.useAccount ? connection.provider : undefined
+
+  useEffect(() => {
+    if (!accountProvider) return
+    const controller = new AbortController()
+    setAccountStatus('Checking…')
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+    void accountProvider.checkReachability(signal).then(() => {
+      if (!controller.signal.aborted) setAccountStatus('Connected')
+    }, () => {
+      if (!controller.signal.aborted) setAccountStatus(online ? 'Unavailable' : 'Offline')
+    })
+    return () => controller.abort()
+  }, [accountProvider, online])
 
   useEffect(() => {
     const cancellation = new AbortController()
@@ -103,10 +118,10 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
   return <>
     <dl className="workspace-status">
       <dt>Storage</dt><dd>{connection ? 'WebDAV' : drivePreferences ? 'Google Drive' : 'Local workspace'}</dd>
-      <dt>Connection</dt><dd>{online ? 'Online' : 'Offline'}</dd>
+      <dt>Connection</dt><dd>{accountProvider ? accountStatus : online ? 'Online' : 'Offline'}</dd>
     </dl>
     {accountWebDAV && <div className="storage-report">
-      <p>{connection?.profile.useAccount ? 'Connected with credentials saved to your Chrona account.' :
+      <p>{connection?.profile.useAccount ? 'Using credentials saved to your Chrona account.' :
         'A WebDAV workspace is saved to your Chrona account.'}</p>
       <div className="button-row">
         {!connection?.profile.useAccount && <button type="button" className="button" disabled={busy}

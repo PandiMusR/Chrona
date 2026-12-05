@@ -77,7 +77,7 @@ export async function startMockWebDAV(options: { tls?: { key: Buffer; cert: Buff
       reply.setHeader('Access-Control-Allow-Origin', options.corsOrigin)
       reply.setHeader('Access-Control-Allow-Methods', 'PROPFIND, MKCOL, GET, PUT, DELETE, HEAD, OPTIONS')
       reply.setHeader('Access-Control-Allow-Headers', 'authorization, depth, content-type, if-match, if-none-match, if-unmodified-since')
-      reply.setHeader('Access-Control-Expose-Headers', 'ETag, Last-Modified')
+      reply.setHeader('Access-Control-Expose-Headers', 'ETag, OC-ETag, Last-Modified')
       if (method === 'OPTIONS') return reply.writeHead(204).end()
     }
     const chunks: Buffer[] = []
@@ -95,7 +95,7 @@ export async function startMockWebDAV(options: { tls?: { key: Buffer; cert: Buff
     const parent = path.slice(0, path.lastIndexOf('/'))
 
     if (method === 'PROPFIND') {
-      if (!directories.has(path)) return reply.writeHead(404).end()
+      if (!directories.has(path) && !current) return reply.writeHead(404).end()
       const members = headers.depth === '1'
         ? [...directories, ...files.keys()].filter((name) => name.slice(0, name.lastIndexOf('/')) === path)
         : []

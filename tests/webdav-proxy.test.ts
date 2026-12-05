@@ -118,16 +118,35 @@ it('routes the storage provider through Hono, caps depth, and forwards only the 
     requestHeaders.set('Origin', chrona)
     requestHeaders.set('Cookie', cookie)
     requestHeaders.set('X-Forwarded-Host', 'chrona.test')
+    requestHeaders.set('Accept-Encoding', 'gzip, br')
     return app.request(String(resource), { ...init, headers: requestHeaders })
   })
   const item = storagePath('Diary/2026/12-Desember/2026-12-04.md')
   const revision = await provider.write({ path: item, bytes: new Blob(['note']), condition: { kind: 'create' } })
-  expect(await (await provider.read(item)).bytes.text()).toBe('note')
-  const head = await app.request(url('/Personal/' + item), { method: 'HEAD', headers: headers(cookie) })
+  const remotePath = '/dav/Personal/' + item
+  mock.setIntercept((incoming, reply) => {
+    const file = mock.files.get(incoming.path)
+    if (incoming.path === remotePath && file && (incoming.method === 'GET' || incoming.method === 'HEAD')) {
+      reply.writeHead(200, { ETag: 'W/' + file.etag, 'OC-ETag': file.etag, 'Content-Length': file.bytes.length })
+        .end(incoming.method === 'GET' ? file.bytes : undefined)
+      return true
+    }
+  })
+  const snapshot = await provider.read(item)
+  expect(await snapshot.bytes.text()).toBe('note')
+  expect(snapshot.revision).toBe(revision)
+  expect(mock.requests.at(-1)).toMatchObject({ method: 'GET', path: remotePath, headers: { 'accept-encoding': 'identity' } })
+  const head = await app.request(url('/Personal/' + item), {
+    method: 'HEAD', headers: headers(cookie, { 'Accept-Encoding': 'gzip, br' }),
+  })
   expect(head.status).toBe(200)
   expect(head.headers.get('content-length')).toBe('4')
-  expect(mock.requests.at(-1)?.method).toBe('HEAD')
-  await provider.delete(item, { kind: 'delete', expected: revision! })
+  expect(head.headers.get('oc-etag')).toBe(revision)
+  expect(mock.requests.at(-1)).toMatchObject({ method: 'HEAD', path: remotePath, headers: { 'accept-encoding': 'identity' } })
+  const replaced = await provider.write({ path: item, bytes: new Blob(['revised']),
+    condition: { kind: 'replace', expected: snapshot.revision! } })
+  expect(mock.requests.at(-1)).toMatchObject({ method: 'PUT', path: remotePath, headers: { 'if-match': revision } })
+  await provider.delete(item, { kind: 'delete', expected: replaced! })
   expect(send.mock.calls.some(([, , options]) => options.method === 'MKCOL')).toBe(true)
   const forwarded = mock.requests.find((call) => call.method === 'PROPFIND')!
   expect(forwarded.headers.authorization).toBe(appPassword)
