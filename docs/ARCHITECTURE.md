@@ -1,27 +1,26 @@
 # Chrona architecture
 
-React, TypeScript, Vite, and Tailwind render a mobile-first PWA. CodeMirror 6 edits raw Markdown. The application layer owns paths, note templates, save state, and attachment workflows. Storage adapters work with paths, original bytes, and revisions. Markdown files and their relative `attachments/` directories are the source of truth. See the [PRD](./PRD.md) for product behavior and Phase 1 acceptance.
+React, TypeScript, Vite, and Tailwind render a mobile-first PWA. CodeMirror 6 edits raw Markdown. The application layer owns paths, note templates, save state, and attachment workflows. Storage adapters work with paths, original bytes, and revisions. Markdown files and their relative `attachments/` directories are the source of truth. See the [PRD](./PRD.md) for product behavior and acceptance criteria.
 
 ## Repository layout
 
-Create `src/`, `public/`, and test directories in Stage 2. Add server and remote provider paths in their delivery stages.
-
 ```text
-docs/                       PRD and architecture
+docs/                       PRD, architecture, and README screenshots
 src/
   app/                      Routing, layout, provider selection, settings
-  features/                 Diary, Progress, date navigation, backup screens
+  features/                 Storage onboarding, attachments, settings, backups
   editor/                   CodeMirror, GFM preview, checkbox source edits
   workspace/                Date/path rules, note and attachment services, save queue
   storage/                  StorageProvider, errors, IndexedDB and ZIP adapters
-    webdav/                 WebDAV and transport adapters (Stage 3)
-    gdrive/                 Google Drive adapter and OAuth (Stage 4)
+    webdav/                 WebDAV and transport adapters
+    gdrive/                 Google Drive adapter and OAuth
   pwa/                      Service worker registration and update prompt
 public/                     PWA icons
 tests/                      Storage contracts and browser flows
-server/                     Hono static hosting, proxy, public config (Stage 3+)
-Dockerfile                  Multi-stage static build and non-root Node runtime (Stage 3)
-docker-compose.yml          HTTPS ingress and optional proxy configuration (Stage 3)
+server/                     Hono static hosting, sign-in, account store, WebDAV proxy
+shared/                     Rules used by the browser and Hono server
+Dockerfile                  Multi-stage static build and non-root Node runtime
+docker-compose.yml          Loopback binding, account volume, optional proxy configuration
 ```
 
 ## Storage contract
@@ -100,6 +99,8 @@ flowchart LR
 
 ## Phase 1 · Local provider and offline PWA
 
+- The borderless CodeMirror surface uses a 700 px desktop measure and a compact toolbar at phone widths. The warm paper Light and matte charcoal Dark palettes share the same layout. System follows the device preference by default. `EditorView.contentAttributes` puts `spellcheck="false"` on `.cm-content`. Line padding keeps CodeMirror’s caret inside the scroller on an empty line, including after **+ Entry**. The Settings dialog keeps its header sticky above the scrolling body.
+- The editor and **Attach file or photo** dialog capture paste and drop events that contain a file. Text-only paste and normal editor text drops keep their usual behavior. The shared attachment picker selects the first file, shows its name and byte size, and uses a revocable object URL for the image thumbnail. It focuses **Caption** for **Enter** to submit. For unnamed or generic clipboard images, use the MIME type to select a safe PNG, JPEG, WebP, or GIF extension. Picking, pasting, and dropping all pass the original bytes to the same workspace save and timestamp-suffix logic.
 - Use IndexedDB via `idb`. Key files by path and list directories by scanning metadata with the matching path prefix. Store notes and attachments as `Blob`s with local revision IDs. Check revision and mutate in the same read/write transaction across tabs. Save an attachment and the updated note in one transaction. Allocate its suffix from same-minute sibling paths, retrying allocation after a create collision. Request `navigator.storage.persist()` on the first write when supported and surface the result in Settings. [StorageManager.persist](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist)
 - Snapshot file paths and `Blob`s in a read transaction before exporting with zip.js. Write attachment ZIP entries with compression level `0`. For restore, validate the supported tree shape, archive paths, duplicates, checksums, and extracted sizes before promotion. Accept unencrypted ZIPs with up to 20,000 entries and 2 GiB of extracted data. Stage extracted blobs in IndexedDB and atomically promote them after rechecking active paths and import conflicts. Clean abandoned staging data when safe. [zip.js writer options](https://gildas-lormeau.github.io/zip.js/api/interfaces/ZipWriterAddDataOptions.html)
 - Keep Markdown rendering local. Disable raw HTML, validate relative attachment paths against the note’s own `attachments/` directory, and resolve them only on click. Lazy-load the lightbox and fetch the selected blob. Use original raster pixels, supported browser audio/video, escaped text, or PDF.js canvas rendering without interactive PDF actions. Offer downloads for unsupported or failed previews. Revoke object URLs when the modal closes. [PDF.js setup](https://mozilla.github.io/pdf.js/getting_started/)
@@ -143,24 +144,33 @@ sequenceDiagram
     end
 ```
 
+### Nextcloud and Cloudflare
+
+The proxy sends `Accept-Encoding: identity` on upstream GET and HEAD and forwards Nextcloud’s `OC-ETag`. Chrona uses a strong `OC-ETag` when the standard header lacks a strong validator. If the GET tag is weak, a depth-zero file `PROPFIND` can confirm the same opaque tag from a strong `getetag` property. A different tag may belong to a newer file and is unusable for the downloaded bytes. [Cloudflare ETag behavior](https://developers.cloudflare.com/cache/reference/etag-headers/)
+
+For `423 Locked` on writes or deletes, Chrona identifies the lock and tells the user to close the file in Nextcloud Text or unlock it on the server before retrying. A locked write leaves the draft available.
+
+### Native sign-in and account storage
+
+- Hono serves the built SPA. Setting both ingress credentials enables Chrona’s native sign-in page even without a WebDAV proxy. The login and Settings forms have password visibility toggles. The server compares the username and password hash with timing-safe checks. Sign-in, sign-out, and account changes require the configured origin. The signed, host-only cookie is `HttpOnly; SameSite=Lax`, with `Secure` on HTTPS. Sessions expire after 12 hours and are held in server memory. Sign-out revokes the session, and a server restart ends all sessions. The authenticated shell requires a network connection and replaces an existing offline worker. Browser-stored notes remain on the device.
+- A single Hono process owns `account.json` in `CHRONA_DATA_DIR`. Docker Compose mounts `chrona_data:/data` for the non-root runtime. Hono initializes the account only when ingress is enabled. On first boot, it derives the hash of the environment password using scrypt with a random salt. Settings changes replace the JSON atomically. **Settings → Chrona session → Change password** verifies the current password and checks the new password and confirmation. A successful change invalidates all previous sessions and issues a fresh cookie to the requesting browser.
+- A saved WebDAV profile contains the configured target, base URL, workspace root and username. The server encrypts its App Password using AES-256-GCM with a fresh IV and authenticates the profile metadata with the same encryption key. `CHRONA_DATA_KEY` accepts 64 hexadecimal characters. Otherwise, Hono creates an `account.key` file with mode `0600`. Keep the data and its key available to restore a backup.
+- The authenticated bootstrap response includes only the saved WebDAV profile metadata. A new browser reopens that workspace after sign-in, before first-run onboarding. Account-backed requests identify the saved profile without carrying its App Password. Hono injects upstream authorization only when the request matches the saved target, base URL, and root and passes the proxy checks. Settings shows **Connected** after a read-only `PROPFIND Depth: 0` on the saved root, even if the browser’s network hint reports offline. A device can choose another workspace while leaving the account default available on other devices. Settings can update or clear the saved profile.
+
 ### Optional same-origin proxy
 
-Direct WebDAV requires preflight support for its DAV methods and request headers, including `Authorization`, `Depth`, and the conditional headers. Expose `ETag` and `OC-ETag` when present. Chrona uses a strong `OC-ETag` when the standard header lacks a strong validator. If a CDN weakens the standard tag, Chrona can also confirm the same opaque tag with a depth-zero file `PROPFIND`. When direct CORS fails, the client can select a configured proxy target for the same endpoint.
+Direct WebDAV requires preflight support for its DAV methods and request headers, including `Authorization`, `Depth`, and the conditional headers. Expose `ETag` and `OC-ETag` when present. When direct CORS fails, the client can select a configured proxy target for the same endpoint.
 
-- Hono serves the built SPA. Setting both ingress credentials enables Chrona’s sign-in page even without a WebDAV proxy. The server compares the username and password hash with timing-safe checks. Sign-in, sign-out, and account changes require the configured origin. The signed, host-only session cookie is `HttpOnly` and `SameSite=Lax`, with `Secure` on HTTPS. Sessions expire after 12 hours and are held in server memory. Sign-out revokes the session, and a server restart ends all sessions. The authenticated shell requires a network connection and replaces an existing offline worker. Browser-stored notes remain on the device.
-- A single Hono process owns `account.json` in `CHRONA_DATA_DIR`. Docker Compose mounts the `chrona_data` volume there as `/data`. Hono initializes the account only when ingress is enabled. On first boot, it derives the password hash using scrypt with a random salt. Settings changes replace the JSON atomically. A successful password change invalidates all previous sessions and issues a fresh cookie to the requesting browser.
-- A saved WebDAV profile contains the configured target, base URL, workspace root and username. The server encrypts its App Password using AES-256-GCM with a fresh IV and authenticates the profile metadata with the same encryption key. `CHRONA_DATA_KEY` accepts 64 hexadecimal characters. Otherwise, Hono creates an `account.key` file with mode `0600`. Keep the data and its key available to restore a backup.
-- The authenticated bootstrap response includes only the saved profile metadata. The browser uses it to reopen WebDAV before first-run onboarding and marks proxy requests that use the account credential. Hono attaches the upstream authorization only when the request matches the saved target, base URL, and root and passes the proxy checks. A device can choose another workspace in Settings while leaving the account default available on other devices. Clearing the saved profile removes its account credential.
-- `/api/webdav-proxy` and `/api/webdav-targets` are disabled until configured and require a Chrona session when enabled. Requests supply a target ID, the configured Base URL, and a resource path scoped to that target's root. The proxy verifies the configured application origin for browser requests. It reads the WebDAV credential from a dedicated header and uses it as upstream authorization. The session cookie and ingress credential stay on the Chrona origin.
+- `/api/webdav-proxy` and `/api/webdav-targets` are disabled until configured and require a Chrona session when enabled. Proxy requests supply a target ID, the configured Base URL, and a resource path scoped to that target’s root. The proxy verifies the configured application origin for browser requests. For a browser-supplied WebDAV credential, Hono reads a dedicated header and uses it as upstream authorization. The session cookie and ingress credential stay on the Chrona origin.
 - Validate and encode individual path segments, enforce the root boundary, and reject redirects. Validate upstream IPv4 and IPv6 addresses at connection time and connect to an approved address with TLS hostname verification. Deny loopback, link-local, metadata, and other special-use destinations. Allow private addresses only for explicitly configured target address ranges, so a self-hoster can opt in to a LAN WebDAV server. [OWASP SSRF prevention guidance](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)
 - Forward only `PROPFIND`, `MKCOL`, `GET`, `PUT`, `DELETE`, and `HEAD`. Use a fixed property query with depth 0 or 1. Allowlist headers needed for auth, content type, and conditional requests. Send `Accept-Encoding: identity` upstream for reads. Forward status and required representation headers, including `ETag`, `OC-ETag`, and `Last-Modified`. Strip cookies and hop-by-hop headers. Return proxy content with `Cache-Control: no-store`, `Content-Disposition: attachment`, and `X-Content-Type-Options: nosniff`. Stream bodies with configurable limits, timeouts, concurrency and request caps. Redact credentials, note text, and attachment data from logs.
 - Build static assets and the server in a multi-stage Docker image, run as a non-root user, and put the service behind HTTPS. Local-only Docker use serves the PWA with the proxy disabled. Store user data in the selected provider.
 
 ## Phase 3 · Google Drive
 
-The first-run picker offers Local, WebDAV, and Google Drive. Local opens the editor in one click. Cloud choices open the corresponding Settings form. Existing Local data and remembered WebDAV connections bypass the picker.
+The first-run picker offers Local, WebDAV, and Google Drive. Local opens the editor in one click. Cloud choices open the corresponding Settings form. Existing Local data and remembered WebDAV connections bypass the picker, as does a restored account WebDAV workspace.
 
-The browser loads Google Identity Services when the user selects Drive. It requests only `https://www.googleapis.com/auth/drive.file`. The Client ID precedence is the Settings override, Hono’s uncached public `/api/config` response from `GOOGLE_CLIENT_ID`, then Vite’s `VITE_GOOGLE_CLIENT_ID`. Keep access tokens in memory and attach them only to requests to the Google API origin. Expiration or a `401` prompts for sign-in. Chrona verifies access to the same folder ID before resuming pending drafts. Sign-out clears the in-memory token and leaves the workspace selected. To revoke the authorization grant, use Google Account permissions. The saved profile contains the folder name and optional public Client ID override. The browser asks for sign-in again after a reload. [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), [GIS token model](https://developers.google.com/identity/oauth2/web/guides/use-token-model)
+The browser loads Google Identity Services when the user selects Drive. It requests only `https://www.googleapis.com/auth/drive.file`. The Client ID precedence is the Settings override, Hono’s uncached `/api/config` response from `GOOGLE_CLIENT_ID`, then Vite’s `VITE_GOOGLE_CLIENT_ID`. The runtime response requires a session when ingress sign-in is enabled. Keep access tokens in memory and attach them only to requests to the Google API origin. Expiration or a `401` prompts for sign-in. Chrona verifies access to the same folder ID before resuming pending drafts. Sign-out clears the in-memory token and leaves the workspace selected. To revoke the authorization grant, use Google Account permissions. The saved profile contains the folder name and optional public Client ID override. The browser asks for sign-in again after a reload. [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), [GIS token model](https://developers.google.com/identity/oauth2/web/guides/use-token-model)
 
 Chrona creates or reopens a marked folder under My Drive. Resolve `Diary/`, `Progress/`, and relative `attachments/` through parent IDs. Paginate metadata searches and lists so same-folder duplicates are reported even across pages. Duplicate checks cover the items visible under the `drive.file` grant. Download Markdown or attachment bytes when opened. Preserve original attachment bytes using multipart upload for smaller files and a resumable session for files over 5 MiB. [Drive folder creation](https://developers.google.com/workspace/drive/api/guides/folder), [Drive upload types](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
 
@@ -173,9 +183,9 @@ Chrona creates or reopens a marked folder under My Drive. Resolve `Diary/`, `Pro
 
 [Drive file resource](https://developers.google.com/workspace/drive/api/reference/rest/v3/files) · [Generate file IDs](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/generateIds) · [Drive file update](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/update)
 
-## Proposed npm dependencies
+## Pinned npm dependencies
 
-Use Node.js 22.19+ on the 22.x line and npm. Pin the direct dependencies below, commit `package-lock.json` in Stage 2, and use `npm ci` in CI and Docker. The later-stage packages are proposed additions for their respective implementations. [Vite runtime requirements](https://vite.dev/guide/), [Vite PWA package](https://github.com/vite-pwa/vite-plugin-pwa)
+Use Node.js 22.19+ on the 22.x line and npm. Direct dependencies are pinned in `package.json`. Use `npm ci` with the checked-in `package-lock.json` for local development, CI, and Docker. [Vite runtime requirements](https://vite.dev/guide/), [Vite PWA package](https://github.com/vite-pwa/vite-plugin-pwa)
 
 | Stage | Group | Exact packages |
 | --- | --- | --- |
@@ -191,7 +201,7 @@ Use Node.js 22.19+ on the 22.x line and npm. Pin the direct dependencies below, 
 | 3 | WebDAV XML | `saxes@6.0.0` |
 | 4 | OAuth types · dev | `@types/google.accounts@0.0.18`. Load the Google-hosted GIS SDK and call Drive with `fetch`. |
 
-Before releasing Phase 1, run `tsc`, `vite build`, and Vitest for path/date rules, IndexedDB transactions, GFM checkbox edits, and ZIP byte round-trips. Use Playwright for write, reload, attachment, and offline journeys. Verify real Android/iOS installation, including a cold offline launch after initial setup.
+Run `npm run build` for TypeScript checks and production output. Vitest covers storage, account sessions, clipboard transfer helpers, and mock WebDAV requests. Playwright covers write and reload, attachments from the picker, clipboard and drop, account restore, and offline launches. Verify installation and a cold offline launch on actual Android and iOS devices when testing a release.
 
 ## Run Phase 1 locally
 
@@ -200,7 +210,8 @@ Run `npm ci` and `npm run dev` for development. Use `npm run build` and `npm run
 ## Run Phase 2
 
 - **Local only.** Run `docker compose up --build` and open `http://localhost:8080`. The default Compose binding is loopback and the WebDAV proxy is off. For Node without Docker, run `npm run build` followed by `npm start`.
-- **Direct WebDAV.** In Settings, select WebDAV. For Nextcloud, a Base URL example is `https://cloud.example.com/remote.php/dav/files/alex/`. Set **Root Path** to an existing folder such as `/Personal`. Enter the Nextcloud username and app password, test the connection, then select **Use WebDAV**. The server needs CORS support for the DAV methods and headers and must expose `ETag`. Use **Remember on this device** only on a trusted browser profile. **Forget credentials** clears the saved password and leaves the current session connected. Switching to Local disconnects WebDAV and clears remembered credentials.
-- **WebDAV through the proxy.** Fill in the Nextcloud block in [`.env.example`](../.env.example) and use it as `.env`. Set the exact browser origin, configure HTTPS ingress to the loopback port, and choose a distinct Chrona ingress username and password. Sign in to Chrona, then select the configured target under **Connection route** in Settings. The browser still asks for the Nextcloud username and app password. If the upstream resolves to a private address, authorize an exact address or narrow subnet using the target's `privateCidrs` field. The example lists the defaults for the file size, request time, rate, and concurrency limits.
+- **Require sign-in.** Use the ingress settings from [`.env.example`](../.env.example), set the exact browser origin and run `docker compose up --build`. Keep the named volume across rebuilds. Use `docker compose --env-file .env.example config --quiet` to check the example configuration.
+- **Direct WebDAV.** In Settings, select WebDAV. For Nextcloud, a Base URL example is `https://cloud.example.com/remote.php/dav/files/alex/`. Set **Root Path** to an existing folder such as `/Personal`. Enter the Nextcloud username and App Password, test the connection, then select **Use WebDAV**. The server needs CORS support for the DAV methods and headers and must expose `ETag` and `OC-ETag` when present. Use **Remember on this device** only on a trusted browser profile. **Forget credentials** clears the saved password and leaves the current session connected. Switching to Local disconnects WebDAV and clears remembered browser credentials.
+- **WebDAV through the proxy.** Fill in the Nextcloud target in `.env` using [`.env.example`](../.env.example). Configure HTTPS ingress to the loopback port and rerun `docker compose up --build`. Sign in to Chrona, then select the target under **Connection route** in Settings. Enter the Nextcloud username and App Password for initial setup and select **Save to Chrona account** for automatic restore on other devices. If the upstream resolves to a private address, authorize an exact address or narrow subnet using the target’s `privateCidrs` field. The example lists the defaults for the file size, request time, rate, and concurrency limits.
 
 The test suite exercises a local mock WebDAV server through the adapter and proxy. The Playwright production suite runs against the Hono static server. Run `npm run typecheck`, `npm run build`, `npm test`, and `npm run test:browser` to repeat the checks.

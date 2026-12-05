@@ -1,7 +1,7 @@
 import { startLocalIfNeeded } from './local-onboarding'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 
 const fixedTime = new Date('2026-12-04T16:02:00Z')
 const date = '2026-12-04'
@@ -20,6 +20,25 @@ async function openToday(page: Page) {
 
 async function waitForOfflineSupport(page: Page) {
   await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true)
+}
+
+async function transfer(target: Locator, kind: 'paste' | 'drop',
+  payload: { text?: string; file?: { name: string; type: string; bytes: number[] } }) {
+  return target.evaluate((node, { kind, payload }) => {
+    const data = new DataTransfer()
+    if (payload.text) data.setData('text/plain', payload.text)
+    if (payload.file) {
+      const { name, type, bytes } = payload.file
+      data.items.add(new File([new Uint8Array(bytes)], name, { type }))
+    }
+    const options = { bubbles: true, cancelable: true, composed: true }
+    if (kind === 'paste') {
+      return !node.dispatchEvent(new ClipboardEvent('paste', { ...options, clipboardData: data }))
+    }
+    const dragOver = new DragEvent('dragover', { ...options, dataTransfer: data })
+    node.dispatchEvent(dragOver)
+    return dragOver.defaultPrevented && !node.dispatchEvent(new DragEvent('drop', { ...options, dataTransfer: data }))
+  }, { kind, payload })
 }
 
 test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP', async ({ page, browser }) => {
@@ -73,6 +92,62 @@ test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP
   } finally {
     await restoredContext.close()
   }
+})
+
+test('pastes clipboard images from the editor and attachment dialog and saves the original bytes', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  const dialog = page.getByRole('dialog', { name: 'Attach file or photo' })
+  const caption = dialog.getByLabel(/caption/i)
+  await source.focus()
+  await transfer(source, 'paste', { text: 'Catatan dari clipboard' })
+  await expect(source).toContainText('Catatan dari clipboard')
+  await expect(dialog).toBeHidden()
+
+  const file = { name: '', type: 'image/png', bytes: [...original] }
+  expect(await transfer(source, 'paste', { file, text: 'Alternate clipboard text' })).toBe(true)
+  await expect(caption).toBeFocused()
+  await expect(dialog.getByText('image.png', { exact: true })).toBeVisible()
+  await expect(dialog.getByText(/ bytes$/u)).toHaveText(new Intl.NumberFormat().format(original.length) + ' bytes')
+  const thumbnail = dialog.getByRole('img', { name: 'Preview of image.png' })
+  await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(192)
+  await caption.fill('Screenshot')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(source).toContainText('./attachments/2026-12-04_2302.png')
+  await expect(source).not.toContainText('Alternate clipboard text')
+
+  await page.getByRole('button', { name: 'Attach file or photo' }).click()
+  expect(await transfer(caption, 'paste', { text: 'Caption text' })).toBe(false)
+  expect(await transfer(dialog, 'paste', { file: { ...file, name: 'image.png' } })).toBe(true)
+  await expect(caption).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(source).toContainText('./attachments/2026-12-04_2302_01.png')
+
+  await page.getByRole('button', { name: 'Preview' }).click()
+  await page.getByRole('link', { name: /Screenshot/u }).click()
+  const lightbox = page.getByRole('dialog', { name: '2026-12-04_2302.png' })
+  const downloading = page.waitForEvent('download')
+  await lightbox.getByRole('button', { name: 'Download original' }).click()
+  expect(await readFile(await (await downloading).path())).toEqual(original)
+})
+
+test('drops a file on the editor or dialog and attaches the current selection', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  const dialog = page.getByRole('dialog', { name: 'Attach file or photo' })
+  expect(await transfer(source, 'drop', { file: { name: 'previous.txt', type: 'text/plain', bytes: [65] } })).toBe(true)
+  await expect(dialog.getByText('previous.txt', { exact: true })).toBeVisible()
+  expect(await transfer(dialog.getByRole('heading'), 'drop', {
+    file: { name: 'replacement.csv', type: 'text/csv', bytes: [66, 67] },
+  })).toBe(true)
+  await expect(dialog.getByText('replacement.csv', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('previous.txt', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByLabel(/caption/i)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(source).toContainText('./attachments/2026-12-04_2302.csv')
 })
 
 test('persists a nested GFM checkbox and cold-starts offline at phone width', async ({ page, context }) => {

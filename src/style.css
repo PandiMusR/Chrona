@@ -291,6 +291,28 @@ button:disabled { cursor: default; opacity: .48; }
 }
 .settings-form input[type="file"] { padding: 8px; }
 .settings-form input[type="file"]::file-selector-button { color: var(--ink); margin-right: 10px; font-weight: 620; cursor: pointer; }
+.settings-form .attachment-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px;
+  border: 1px dashed var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.attachment-picker:focus-within .button { box-shadow: 0 2px 0 var(--ink); }
+.attachment-selection {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 5px;
+  background: var(--surface);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.attachment-selection img { width: 72px; height: 56px; object-fit: contain; flex-shrink: 0; }
 .password-field { display: grid; gap: 5px; }
 .password-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .settings-form .password-input input { grid-column: 1 / -1; grid-row: 1; padding-inline-end: 45px; }

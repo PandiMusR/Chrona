@@ -3,6 +3,7 @@ import { Annotation, Compartment, EditorState } from '@codemirror/state'
 import { EditorView, minimalSetup } from 'codemirror'
 import { useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import type { Ref } from 'react'
+import { attachmentTransferHandlers } from '../features/attachment-input'
 import { markdownPresentation } from './markdownPresentation'
 
 const externalEdit = Annotation.define<boolean>()
@@ -23,13 +24,14 @@ export interface EditorCommands {
 interface Props {
   value: string
   onChange(value: string): void
+  onAttachFile(file: File): void
   disabled: boolean
   hidden: boolean
   cursor: { position: number } | undefined
   ref?: Ref<EditorCommands>
 }
 
-export function MarkdownEditor({ value, onChange, disabled, hidden, cursor, ref }: Props) {
+export function MarkdownEditor({ value, onChange, onAttachFile, disabled, hidden, cursor, ref }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const editable = useRef(new Compartment())
@@ -121,7 +123,7 @@ export function MarkdownEditor({ value, onChange, disabled, hidden, cursor, ref 
 
   return (
     <div className="editor-pane" hidden={hidden}>
-      <div ref={host} className="markdown-source" />
+      <div ref={host} className="markdown-source" {...attachmentTransferHandlers(onAttachFile, disabled)} />
     </div>
   )
 }

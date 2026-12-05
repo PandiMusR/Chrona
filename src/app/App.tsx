@@ -82,7 +82,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
   const state = useSyncExternalStore(session.subscribe, session.snapshot)
   const [mode, setMode] = useState<'write' | 'preview'>('write')
   const [cursor, setCursor] = useState<{ position: number }>()
-  const [attach, setAttach] = useState(false)
+  const [attach, setAttach] = useState<{ file?: File }>()
   const [lightbox, setLightbox] = useState<StoragePath>()
   const [notice, setNotice] = useState('')
   const editor = useRef<EditorCommands>(null)
@@ -106,7 +106,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
       result: true,
     }))
     if (!added && session.snapshot().draft === before) throw new Error('Resolve the note’s save error before attaching this file.')
-    setAttach(false)
+    setAttach(undefined)
     setNotice(added ? 'Attachment saved. Open it in Preview.' : '')
   }
 
@@ -142,7 +142,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
               setCursor({ position: entry.cursor })
             }}><Icon name="plus" /> Entry</button>}
           <button type="button" className="icon-button attach-button" aria-label="Attach file or photo" title="Attach file or photo"
-            disabled={disabled} onClick={() => setAttach(true)}><Icon name="attach" /></button>
+            disabled={disabled} onClick={() => setAttach({})}><Icon name="attach" /></button>
         </div>
       </div>
       {choices.length > 1 && <div className="file-picker">
@@ -174,7 +174,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
       {notice && <p className="note-notice" role="status">{notice}</p>}
       <Suspense fallback={<p className="editor-loading" role="status">Opening editor…</p>}>
         <MarkdownEditor ref={editor} value={state.draft} onChange={(value) => session.edit(value)} disabled={disabled}
-          hidden={mode !== 'write'} cursor={cursor} />
+          hidden={mode !== 'write'} cursor={cursor} onAttachFile={(file) => setAttach({ file })} />
         {mode === 'preview' && <MarkdownPreview source={state.draft} path={state.note.path} disabled={disabled}
           onAttachment={(path) => { setNotice(''); setLightbox(path) }}
           onToggle={(rendered, offset, checked) => {
@@ -191,7 +191,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
           }
         }}>Delete conflict copy</button>}
     </footer>
-    {attach && <AttachDialog onClose={() => setAttach(false)} onAttach={addFile} />}
+    {attach && <AttachDialog initialFile={attach.file} onClose={() => setAttach(undefined)} onAttach={addFile} />}
     {lightbox && <Suspense fallback={<p className="note-notice" role="status">Opening attachment…</p>}>
       <Lightbox key={lightbox} path={lightbox} load={loadAttachment} onClose={() => setLightbox(undefined)}
         onRemove={(revision) => removeAttachment(lightbox, revision)} />
