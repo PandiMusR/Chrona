@@ -45,7 +45,7 @@ test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP
   await openToday(page)
   await page.getByRole('button', { name: 'New Entry' }).click()
   await expect(editor(page)).toBeFocused()
-  await expect(editor(page)).toContainText('## 23:02 WIB')
+  await expect(editor(page).locator('.cm-md-heading-2')).toContainText('23:02 WIB')
   await page.keyboard.insertText('First entry')
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Attach file or photo' }).click()
@@ -114,7 +114,7 @@ test('pastes clipboard images from the editor and attachment dialog and saves th
   await caption.fill('Screenshot')
   await page.keyboard.press('Enter')
   await expect(dialog).toBeHidden()
-  await expect(source).toContainText('./attachments/2026-12-04_2302.png')
+  await expect(source.getByRole('link', { name: '23:02 WIB, Screenshot' })).toHaveAttribute('href', './attachments/2026-12-04_2302.png')
   await expect(source).not.toContainText('Alternate clipboard text')
 
   await page.getByRole('button', { name: 'Attach file or photo' }).click()
@@ -123,7 +123,13 @@ test('pastes clipboard images from the editor and attachment dialog and saves th
   await expect(caption).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(dialog).toBeHidden()
-  await expect(source).toContainText('./attachments/2026-12-04_2302_01.png')
+  await expect(source.getByRole('link', { name: '23:02 WIB', exact: true })).toHaveAttribute('href', './attachments/2026-12-04_2302_01.png')
+
+  // Clicking the attachment link directly in Write mode opens the Lightbox modal.
+  await source.getByRole('link', { name: /Screenshot/u }).click()
+  const writeLightbox = page.getByRole('dialog', { name: '2026-12-04_2302.png' })
+  await expect(writeLightbox.getByRole('img')).toBeVisible()
+  await writeLightbox.getByRole('button', { name: 'Close' }).click()
 
   await page.getByRole('button', { name: 'Preview' }).click()
   await page.getByRole('link', { name: /Screenshot/u }).click()
@@ -147,7 +153,7 @@ test('drops a file on the editor or dialog and attaches the current selection', 
   await expect(dialog.getByLabel(/caption/i)).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(dialog).toBeHidden()
-  await expect(source).toContainText('./attachments/2026-12-04_2302.csv')
+  await expect(source.getByRole('link', { name: '23:02 WIB', exact: true })).toHaveAttribute('href', './attachments/2026-12-04_2302.csv')
 })
 
 test('persists a nested GFM checkbox and cold-starts offline at phone width', async ({ page, context }) => {
@@ -296,10 +302,15 @@ test('keeps mobile writing controls compact and styles Markdown without altering
   await editor(page).fill(source)
   const headings = editor(page).locator('.cm-md-heading')
   await expect(headings).toHaveCount(2)
+  await expect(headings.first()).toHaveText('Heading')
   await expect(headings.first().getByText('Heading', { exact: true })).toHaveCSS('text-decoration-line', 'none')
-  await expect(editor(page).locator('.cm-md-marker').first()).toHaveCSS('color', 'rgb(120, 113, 108)')
+  await expect(editor(page).locator('.cm-md-marker')).toHaveCount(0)
   await expect(editor(page).locator('.cm-md-code').filter({ hasText: 'Literal in code' })).toHaveCSS('font-family', /monospace/)
   await expect(editor(page).locator('.cm-line').filter({ hasText: 'My first line.' })).not.toHaveCSS('font-family', /monospace/)
+
+  await editor(page).press('Control+Home')
+  await expect(headings.first()).toHaveText('# Heading')
+  await expect(editor(page).locator('.cm-md-marker').first()).toHaveCSS('color', 'rgb(120, 113, 108)')
 
   await editor(page).press('Control+End')
   await editor(page).press('Enter')
@@ -309,4 +320,99 @@ test('keeps mobile writing controls compact and styles Markdown without altering
   await expect(editor(page)).toContainText('****')
   await editor(page).press('Control+z')
   await expect(editor(page)).not.toContainText('****')
+})
+
+test('supports Obsidian-style Live Preview in Write mode without mutating raw Markdown', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  await source.fill('')
+  await source.focus()
+
+  // Type heading, horizontal rule, inline formatting, and a task list using Enter-key continuation.
+  await page.keyboard.type('# Live Heading')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('---')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Check **bold**, *italic*, and `code`.')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('- [ ] First task')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Second task')
+
+  // While cursor is at end of "Second task", both checkboxes stay interactive.
+  const checkboxes = source.getByRole('checkbox', { name: 'Toggle task' })
+  await expect(checkboxes).toHaveCount(2)
+  await expect(checkboxes.nth(0)).not.toBeChecked()
+  await expect(checkboxes.nth(1)).not.toBeChecked()
+
+  // Heading marker, horizontal rule, and inline delimiters are hidden when cursor is elsewhere.
+  await expect(source.locator('.cm-md-heading-1')).toHaveText('Live Heading')
+  const hr = source.locator('hr.cm-md-hr')
+  await expect(hr).toHaveCount(1)
+  const hrBox = await hr.boundingBox()
+  expect(hrBox!.width).toBeGreaterThan(200)
+  expect(hrBox!.height).toBeLessThanOrEqual(2)
+  await expect(source.locator('.cm-line', { hasText: 'Check bold, italic, and code.' })).toBeVisible()
+  await expect(source.locator('.cm-md-inline-code')).toHaveText('code')
+
+  // Clicking the first checkbox immediately toggles it, styles completed text, and saves immediately.
+  await checkboxes.nth(0).click()
+  await expect(checkboxes.nth(0)).toBeChecked()
+  await expect(source.locator('.cm-md-task-done')).toHaveText('First task')
+  await expect(source.locator('.cm-md-task-done')).toHaveCSS('text-decoration-line', 'line-through')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Untoggling and retoggling in Write mode keeps raw Markdown and done styling in sync.
+  await checkboxes.nth(0).click()
+  await expect(checkboxes.nth(0)).not.toBeChecked()
+  await expect(source.locator('.cm-md-task-done')).toHaveCount(0)
+  await checkboxes.nth(0).click()
+  await expect(checkboxes.nth(0)).toBeChecked()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Moving cursor onto the horizontal rule (via click or keyboard) reveals raw `---`.
+  await source.locator('hr.cm-md-hr').click()
+  await expect(source.locator('hr.cm-md-hr')).toHaveCount(0)
+  await expect(source).toContainText('---')
+  // Moving away hides raw `---` back into <hr>.
+  await source.press('ArrowDown')
+  await expect(source.locator('hr.cm-md-hr')).toHaveCount(1)
+
+  // Moving cursor into `**bold**` reveals `**` while keeping `*` and `` ` `` hidden.
+  await source.getByText('bold', { exact: true }).click()
+  await expect(source.locator('.cm-line', { hasText: '**bold**' })).toContainText('Check **bold**, italic, and code.')
+
+  // Moving cursor to column 0 of the heading reveals `# ` and keeps caret/typing working at col 0.
+  await source.press('Control+Home')
+  await expect(source.locator('.cm-md-heading-1')).toHaveText('# Live Heading')
+
+  // Moving cursor inside `- [x]` reveals the raw marker syntax cleanly.
+  const firstTaskLine = source.locator('.cm-line', { hasText: 'First task' })
+  await firstTaskLine.click()
+  await source.press('Home')
+  await expect(firstTaskLine).toContainText('- [x] First task')
+  await expect(checkboxes).toHaveCount(1)
+
+  // Clicking + Entry inserts a timestamped heading and puts the caret on the blank line below.
+  await page.getByRole('button', { name: 'New Entry' }).click()
+  await expect(source).toBeFocused()
+  await expect(source.locator('.cm-md-heading-2', { hasText: '23:02 WIB' })).toBeVisible()
+  await page.keyboard.type('Diary note')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Preview tab renders the persisted raw Markdown accurately, and reload preserves everything.
+  await page.getByRole('button', { name: 'Preview' }).click()
+  const previewTasks = page.getByRole('checkbox', { name: 'Toggle task' })
+  await expect(previewTasks).toHaveCount(2)
+  await expect(previewTasks.nth(0)).toBeChecked()
+  await expect(previewTasks.nth(1)).not.toBeChecked()
+  await expect(page.locator('.markdown-preview hr')).toHaveCount(1)
+
+  await page.reload()
+  await expect(source).toBeVisible()
+  await expect(source.getByRole('checkbox', { name: 'Toggle task' }).nth(0)).toBeChecked()
+  await expect(source.locator('.cm-md-task-done')).toHaveText('First task')
 })

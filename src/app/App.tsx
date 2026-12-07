@@ -107,7 +107,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
     }))
     if (!added && session.snapshot().draft === before) throw new Error('Resolve the note’s save error before attaching this file.')
     setAttach(undefined)
-    setNotice(added ? 'Attachment saved. Open it in Preview.' : '')
+    setNotice(added ? 'Attachment saved. Click the link to view it.' : '')
   }
 
   async function removeAttachment(path: StoragePath, expected: Revision) {
@@ -173,8 +173,9 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
       </div>}
       {notice && <p className="note-notice" role="status">{notice}</p>}
       <Suspense fallback={<p className="editor-loading" role="status">Opening editor…</p>}>
-        <MarkdownEditor ref={editor} value={state.draft} onChange={(value) => session.edit(value)} disabled={disabled}
-          hidden={mode !== 'write'} cursor={cursor} onAttachFile={(file) => setAttach({ file })} />
+        <MarkdownEditor ref={editor} value={state.draft} onChange={(value, immediate) => session.edit(value, immediate)}
+          notePath={state.note.path} onAttachment={(path) => { setNotice(''); setLightbox(path) }}
+          disabled={disabled} hidden={mode !== 'write'} cursor={cursor} onAttachFile={(file) => setAttach({ file })} />
         {mode === 'preview' && <MarkdownPreview source={state.draft} path={state.note.path} disabled={disabled}
           onAttachment={(path) => { setNotice(''); setLightbox(path) }}
           onToggle={(rendered, offset, checked) => {

@@ -1,10 +1,11 @@
-import { markdown } from '@codemirror/lang-markdown'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { Annotation, Compartment, EditorState } from '@codemirror/state'
 import { EditorView, minimalSetup } from 'codemirror'
 import { useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import type { Ref } from 'react'
 import { attachmentTransferHandlers } from '../features/attachment-input'
-import { markdownPresentation } from './markdownPresentation'
+import type { StoragePath } from '../storage/provider'
+import { attachmentHandlerFacet, attachmentNotePath, immediateEdit, markdownPresentation } from './markdownPresentation'
 
 const externalEdit = Annotation.define<boolean>()
 const formats = {
@@ -23,21 +24,24 @@ export interface EditorCommands {
 
 interface Props {
   value: string
-  onChange(value: string): void
+  onChange(value: string, immediate?: boolean): void
   onAttachFile(file: File): void
+  notePath?: StoragePath
+  onAttachment?(path: StoragePath): void
   disabled: boolean
   hidden: boolean
   cursor: { position: number } | undefined
   ref?: Ref<EditorCommands>
 }
 
-export function MarkdownEditor({ value, onChange, onAttachFile, disabled, hidden, cursor, ref }: Props) {
+export function MarkdownEditor({ value, onChange, onAttachFile, notePath, onAttachment, disabled, hidden, cursor, ref }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const editable = useRef(new Compartment())
+  const notePathCompartment = useRef(new Compartment())
   const appliedCursor = useRef<Props['cursor']>(undefined)
-  const latest = useRef({ value, onChange, disabled })
-  useLayoutEffect(() => { latest.current = { value, onChange, disabled } }, [value, onChange, disabled])
+  const latest = useRef({ value, onChange, onAttachment, disabled })
+  useLayoutEffect(() => { latest.current = { value, onChange, onAttachment, disabled } }, [value, onChange, onAttachment, disabled])
 
   useLayoutEffect(() => {
     if (!host.current) return
@@ -48,7 +52,9 @@ export function MarkdownEditor({ value, onChange, onAttachFile, disabled, hidden
         doc: value.replaceAll('\r\n', '\n'),
         extensions: [
           minimalSetup,
-          markdown(),
+          markdown({ base: markdownLanguage }),
+          notePathCompartment.current.of(attachmentNotePath.of(notePath)),
+          attachmentHandlerFacet.of((path) => latest.current.onAttachment?.(path)),
           markdownPresentation,
           EditorView.lineWrapping,
           editable.current.of(EditorView.editable.of(!disabled)),
@@ -56,7 +62,8 @@ export function MarkdownEditor({ value, onChange, onAttachFile, disabled, hidden
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalEdit))) {
               const edited = update.state.doc.toString()
-              latest.current.onChange(latest.current.value.includes('\r\n') ? edited.replaceAll('\n', '\r\n') : edited)
+              const immediate = update.transactions.some((tr) => tr.annotation(immediateEdit))
+              latest.current.onChange(latest.current.value.includes('\r\n') ? edited.replaceAll('\n', '\r\n') : edited, immediate)
             }
           }),
         ],
@@ -90,6 +97,10 @@ export function MarkdownEditor({ value, onChange, onAttachFile, disabled, hidden
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: editable.current.reconfigure(EditorView.editable.of(!disabled)) })
   }, [disabled])
+
+  useLayoutEffect(() => {
+    editor.current?.dispatch({ effects: notePathCompartment.current.reconfigure(attachmentNotePath.of(notePath)) })
+  }, [notePath])
 
   useLayoutEffect(() => {
     if (!cursor || appliedCursor.current === cursor || hidden || !editor.current) return

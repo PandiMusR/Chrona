@@ -194,9 +194,62 @@ button:disabled { cursor: default; opacity: .48; }
 .markdown-source .cm-line.cm-md-heading { font-weight: 650; letter-spacing: -.021em; }
 .markdown-source .cm-line.cm-md-heading-1 { font-size: 1.52rem; letter-spacing: -.034em; }
 .markdown-source .cm-line.cm-md-heading-2 { font-size: 1.2rem; }
+.markdown-source .cm-line.cm-md-heading-3 { font-size: 1.08rem; }
 .markdown-source .cm-line.cm-md-heading span { text-decoration: none; }
 .markdown-source .cm-line .cm-md-marker { color: var(--muted); font-weight: 420; }
 .markdown-source .cm-line.cm-md-code { background: var(--surface); font-family: var(--mono); font-size: .875rem; }
+.markdown-source .cm-line .cm-md-inline-code {
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: .92em;
+  padding-inline: .2em;
+  border-radius: 3px;
+}
+.markdown-source .cm-md-task-box { display: inline-flex; align-items: center; vertical-align: -.14em; margin: 0 1px 0 0; }
+.markdown-source .cm-md-task-checkbox {
+  appearance: none;
+  position: relative;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  border: 1.5px solid var(--muted);
+  border-radius: 3.5px;
+  background: var(--paper);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.markdown-source .cm-md-task-checkbox:hover:not(:disabled) { border-color: var(--ink); }
+.markdown-source .cm-md-task-checkbox:checked { background: var(--primary); border-color: var(--primary); }
+.markdown-source .cm-md-task-checkbox:checked::after {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 1.5px;
+  width: 4.5px;
+  height: 8.5px;
+  border: solid var(--on-primary);
+  border-width: 0 1.75px 1.75px 0;
+  transform: rotate(42deg);
+}
+.markdown-source .cm-md-task-checkbox:disabled { cursor: default; opacity: .48; }
+.markdown-source .cm-line .cm-md-task-done {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
+}
+.markdown-source .cm-md-hr-wrap { display: inline-flex; align-items: center; width: 100%; height: 1.7em; vertical-align: top; cursor: text; }
+.markdown-source .cm-md-hr { width: 100%; border: 0; border-top: 1px solid var(--border); margin: 0; }
+.markdown-source .cm-line a.cm-md-attachment-link {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: .17em;
+  cursor: pointer;
+}
+.markdown-source .cm-line a.cm-md-attachment-link:hover { text-decoration-color: var(--ink); }
+.markdown-source .cm-line .cm-md-task-done a.cm-md-attachment-link,
+.markdown-source .cm-line .cm-md-task-done .cm-md-attachment-link { color: var(--muted); }
 .markdown-source .cm-cursor { border-left-color: var(--ink); }
 .markdown-source .cm-editor .cm-scroller .cm-selectionLayer .cm-selectionBackground { background: var(--selection); }
 .editor-loading { margin-block: 17px; color: var(--muted); }
