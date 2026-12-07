@@ -90,30 +90,131 @@ button:disabled { cursor: default; opacity: .48; }
 }
 .date-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; min-height: 42px; }
 .date-navigation { display: flex; align-items: center; gap: 3px; }
+.date-picker-anchor { position: relative; }
 .date-label {
-  display: inline-grid;
+  display: inline-flex;
   align-items: center;
-  position: relative;
   white-space: nowrap;
-  padding: 7px 5px;
+  padding: 7px 6px;
+  border-radius: 4px;
   color: var(--ink);
   font-size: 1rem;
   font-weight: 580;
   letter-spacing: -.019em;
 }
-.date-label:hover { background: var(--surface); border-radius: 4px; }
-.date-label:has(input:focus-visible) { box-shadow: 0 2px 0 var(--ink); }
-.date-label input {
+.date-label:hover, .date-label[aria-expanded="true"] { background: var(--surface); }
+.date-popover-backdrop {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  cursor: pointer;
-  opacity: 0;
-  font-size: 1rem;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
 }
-.date-label.native-date span { visibility: hidden; }
-.date-label.native-date input { opacity: 1; background: var(--paper); color: var(--ink); }
+.date-popover {
+  width: 304px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 10px 28px -8px var(--backdrop);
+}
+.date-popover-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+}
+.date-popover-tabs button {
+  min-height: 30px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 560;
+}
+.date-popover-tabs button:hover { color: var(--ink); }
+.date-popover-tabs button[aria-selected="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+.date-month-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.date-month-step { min-width: 30px; min-height: 30px; padding: 0; }
+.date-month-step svg { width: 14px; height: 14px; }
+.date-month-title { flex: 1; text-align: center; font-size: .875rem; font-weight: 600; letter-spacing: -.01em; }
+.date-popover-today {
+  padding: 4px 7px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 550;
+}
+.date-popover-today:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.date-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: .7rem;
+  font-weight: 550;
+  text-align: center;
+}
+.date-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.date-cell-empty { height: 34px; }
+.date-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 34px;
+  border-radius: 5px;
+  color: var(--ink);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.date-cell:hover { background: var(--surface); }
+.date-cell.is-today:not(.active) { font-weight: 680; box-shadow: inset 0 0 0 1px var(--border); }
+.date-cell.active { background: var(--primary); color: var(--on-primary); font-weight: 600; }
+.date-cell-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+}
+.date-cell-dot.visible { opacity: .62; }
+.date-cell.active .date-cell-dot.visible { opacity: .95; }
+.date-entries-panel { max-height: 244px; overflow: auto; scrollbar-width: thin; }
+.date-entries-empty { padding: 18px 6px; text-align: center; color: var(--muted); font-size: .8125rem; }
+.date-entries-list { display: grid; gap: 2px; }
+.date-entry-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  color: var(--ink);
+  font-size: .875rem;
+  text-align: left;
+}
+.date-entry-item:hover { background: var(--surface); }
+.date-entry-item.active { background: var(--surface); font-weight: 600; }
+.date-entry-today { color: var(--muted); font-size: .75rem; font-weight: 500; }
 .date-step { min-width: 31px; padding: 0; }
 .date-step svg { width: 15px; height: 15px; }
 .today { color: var(--muted); padding: 7px 6px; font-size: .8125rem; }
@@ -413,6 +514,19 @@ button:disabled { cursor: default; opacity: .48; }
   .date-header { min-height: 39px; margin-bottom: 4px; margin-left: -4px; }
   .date-label { font-size: .9375rem; }
   .date-step { min-width: 32px; min-height: 40px; }
+  .date-popover-backdrop {
+    position: fixed;
+    inset: 0;
+    top: 0;
+    left: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    background: var(--backdrop);
+  }
+  .date-popover { width: min(340px, calc(100vw - 26px)); max-height: calc(100dvh - 32px); overflow: auto; }
+  .date-cell, .date-cell-empty { height: 38px; }
   .note-bar { min-height: 42px; gap: 7px; }
   .view-toggle { gap: 5px; }
   .view-toggle button { padding-inline: 3px; font-size: .8125rem; }

@@ -49,7 +49,7 @@ export function MarkdownPreview({ source, path, disabled, onToggle, onAttachment
     img({ src, alt }) { return linkTo(src, alt || 'Open image') },
     table({ children }) { return <div className="table-scroll"><table>{children}</table></div> },
   }
-  return <div className="markdown-preview" aria-label="Markdown preview">
+  return <div className="markdown-preview" aria-label="Read note">
     <PreviewActions.Provider value={{ disabled, onToggle: (offset, checked) => onToggle(source, offset, checked) }}>
       <ReactMarkdown skipHtml components={components} remarkPlugins={[remarkGfm, annotateTasks]}>{source}</ReactMarkdown>
     </PreviewActions.Provider>

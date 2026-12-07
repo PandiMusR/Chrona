@@ -1,6 +1,6 @@
 import { fileName, messageFor, parentPath, StorageError, storagePath } from '../storage/provider'
 import type { FileWrite, Revision, StoragePath, StorageProvider, WriteCondition } from '../storage/provider'
-import { monthPath, noteTemplate, timeAt } from './dates'
+import { isDate, monthPath, noteTemplate, timeAt } from './dates'
 import type { Preferences, Workspace } from './dates'
 import { hasAttachment, insertAttachment, unlinkAttachment } from './markdown'
 
@@ -46,7 +46,57 @@ function nextAttachment(entries: readonly { path: StoragePath }[], date: string,
 }
 
 export class WorkspaceFiles {
+  private readonly monthCache = new Map<string, ReadonlySet<string>>()
+
   constructor(private readonly provider: StorageProvider) {}
+
+  private invalidatePath(path: StoragePath) {
+    const workspace = path.split('/')[0]
+    const match = /^(\d{4}-\d{2})-\d{2}/.exec(fileName(path))
+    if ((workspace === 'Diary' || workspace === 'Progress') && match?.[1]) {
+      this.monthCache.delete(workspace + ':' + match[1])
+    }
+  }
+
+  invalidateMonthCache(workspace?: Workspace, month?: string) {
+    if (workspace && month) this.monthCache.delete(workspace + ':' + month)
+    else this.monthCache.clear()
+  }
+
+  private async listMonthFolder(folder: StoragePath, signal?: AbortSignal) {
+    try {
+      return await this.provider.list(folder, signal)
+    } catch (error) {
+      if (error instanceof StorageError && error.code === 'not-found') return []
+      throw error
+    }
+  }
+
+  async listMonthDates(workspace: Workspace, month: string, signal?: AbortSignal): Promise<ReadonlySet<string>> {
+    if (!isDate(month + '-01')) return new Set()
+    const key = workspace + ':' + month
+    const cached = this.monthCache.get(key)
+    if (cached) return cached
+    const folders = [...new Set([
+      monthPath(workspace, month + '-01', 'id-ID'),
+      monthPath(workspace, month + '-01', 'en'),
+    ])]
+    const listings = await Promise.all(folders.map((folder) => this.listMonthFolder(folder, signal)))
+    signal?.throwIfAborted()
+    const dates = new Set<string>()
+    const pattern = /^(\d{4}-\d{2}-\d{2})(?:_\d+\.conflict|\.conflict)?\.md$/u
+    for (const listing of listings) {
+      for (const entry of listing) {
+        if (entry.kind !== 'file') continue
+        const match = pattern.exec(fileName(entry.path))
+        if (match?.[1] && match[1].startsWith(month + '-') && isDate(match[1])) {
+          dates.add(match[1])
+        }
+      }
+    }
+    this.monthCache.set(key, dates)
+    return dates
+  }
 
   async readNote(path: StoragePath, template = '', signal?: AbortSignal): Promise<Note> {
     try {
@@ -86,6 +136,7 @@ export class WorkspaceFiles {
       base = current
     }
     const revision = await this.provider.write(noteWrite(base, source))
+    if (!note.exists) this.invalidatePath(note.path)
     return { ...note, source, revision, exists: true }
   }
 
@@ -125,6 +176,7 @@ export class WorkspaceFiles {
           { path, bytes: file, condition: { kind: 'create' } },
           noteWrite(note, updated),
         ], undefined, [{ directory, entries }])
+        if (!note.exists) this.invalidatePath(note.path)
         return { ...note, source: updated, revision: revision ?? null, exists: true }
       } catch (error) {
         if (!(error instanceof StorageError) || error.code !== 'conflict' ||
@@ -173,6 +225,7 @@ export class WorkspaceFiles {
       throw new StorageError('unsupported-condition', 'Open a saved conflict copy before deleting it.', note.path)
     }
     await this.provider.delete(note.path, { kind: 'delete', expected: note.revision })
+    this.invalidatePath(note.path)
   }
 }
 

@@ -55,7 +55,7 @@ test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP
   await dialog.getByRole('button', { name: 'Attach file', exact: true }).click()
   await expect(dialog).toBeHidden()
 
-  await page.getByRole('button', { name: 'Preview' }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
   await expect(page.getByRole('img')).toHaveCount(0)
   await page.getByRole('link', { name: /receipt/i }).click()
   const preview = page.getByRole('dialog', { name: date + '_2302.png' })
@@ -82,7 +82,7 @@ test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP
     await expect(restored.getByText('Backup restored.')).toBeVisible()
     await restored.getByRole('button', { name: 'Close' }).click()
     await expect(editor(restored)).toContainText('First entry')
-    await restored.getByRole('button', { name: 'Preview' }).click()
+    await restored.getByRole('button', { name: 'Read' }).click()
     await restored.getByRole('link', { name: /receipt/i }).click()
     await expect(restored.getByRole('img')).toBeVisible()
     restored.on('dialog', (warning) => void warning.accept())
@@ -131,7 +131,7 @@ test('pastes clipboard images from the editor and attachment dialog and saves th
   await expect(writeLightbox.getByRole('img')).toBeVisible()
   await writeLightbox.getByRole('button', { name: 'Close' }).click()
 
-  await page.getByRole('button', { name: 'Preview' }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
   await page.getByRole('link', { name: /Screenshot/u }).click()
   const lightbox = page.getByRole('dialog', { name: '2026-12-04_2302.png' })
   const downloading = page.waitForEvent('download')
@@ -162,7 +162,7 @@ test('persists a nested GFM checkbox and cold-starts offline at phone width', as
   await page.getByRole('button', { name: 'Progress Notes', exact: true }).click()
   await editor(page).fill('# Daily\n\n- [ ] Parent\n  - [ ] Nested\n\n| A | B |\n|---|---|\n| 1 | 2 |')
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Preview' }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
   const tasks = page.getByRole('checkbox', { name: 'Toggle task' })
   await expect(tasks).toHaveCount(2)
   await tasks.nth(1).check()
@@ -183,7 +183,7 @@ test('persists a nested GFM checkbox and cold-starts offline at phone width', as
   await cold.setViewportSize({ width: 393, height: 852 })
   await openToday(cold)
   await cold.getByRole('button', { name: 'Progress Notes', exact: true }).click()
-  await cold.getByRole('button', { name: 'Preview' }).click()
+  await cold.getByRole('button', { name: 'Read' }).click()
   await expect(cold.getByRole('checkbox').nth(1)).toBeChecked()
   await expect.poll(() => cold.evaluate(() => document.documentElement.scrollWidth)).toBe(393)
   await cold.getByRole('button', { name: 'Settings' }).click()
@@ -240,7 +240,7 @@ test('downloads an original PDF offline before loading its renderer on demand', 
 
   const cold = await context.newPage()
   await openToday(cold)
-  await cold.getByRole('button', { name: 'Preview' }).click()
+  await cold.getByRole('button', { name: 'Read' }).click()
   await cold.getByRole('link', { name: '23:02 WIB' }).click()
   await expect(cold.getByText(/PDF preview is unavailable/)).toBeVisible()
   const download = cold.waitForEvent('download')
@@ -249,7 +249,7 @@ test('downloads an original PDF offline before loading its renderer on demand', 
 
   await context.setOffline(false)
   await openToday(page)
-  await page.getByRole('button', { name: 'Preview' }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
   await page.getByRole('link', { name: '23:02 WIB' }).click()
   await expect(page.getByRole('img', { name: 'First PDF page' })).toBeVisible()
 })
@@ -283,14 +283,18 @@ test('keeps mobile writing controls compact and styles Markdown without altering
   const viewport = { width: 390, height: 844 }
   await page.setViewportSize(viewport)
   await openToday(page)
-  const datePicker = page.getByLabel('Journal date', { exact: true })
-  await expect(datePicker).toHaveValue(date)
+  const dateTrigger = page.getByRole('button', { name: /Journal date:/ })
+  await expect(dateTrigger).toContainText('Jumat, 4 Des 2026')
   await expect(page.getByRole('button', { name: 'Today' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Previous day' }).click()
-  await expect(datePicker).toHaveValue('2026-12-03')
+  await expect(dateTrigger).toContainText('Kamis, 3 Des 2026')
   await page.getByRole('button', { name: 'Today' }).click()
-  await expect(datePicker).toHaveValue(date)
-  await datePicker.fill('2026-12-07')
+  await expect(dateTrigger).toContainText('Jumat, 4 Des 2026')
+  await dateTrigger.click()
+  const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+  await expect(popover).toBeVisible()
+  await popover.locator('button[data-date="2026-12-07"]').click()
+  await expect(popover).toBeHidden()
   await expect(editor(page)).toContainText('2026-12-07')
   await page.getByRole('button', { name: 'Today' }).click()
   await expect(editor(page)).toContainText(date)
@@ -403,8 +407,8 @@ test('supports Obsidian-style Live Preview in Write mode without mutating raw Ma
   await page.keyboard.type('Diary note')
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
 
-  // Preview tab renders the persisted raw Markdown accurately, and reload preserves everything.
-  await page.getByRole('button', { name: 'Preview' }).click()
+  // Read tab renders the persisted raw Markdown accurately, and reload preserves everything.
+  await page.getByRole('button', { name: 'Read' }).click()
   const previewTasks = page.getByRole('checkbox', { name: 'Toggle task' })
   await expect(previewTasks).toHaveCount(2)
   await expect(previewTasks.nth(0)).toBeChecked()
@@ -415,4 +419,65 @@ test('supports Obsidian-style Live Preview in Write mode without mutating raw Ma
   await expect(source).toBeVisible()
   await expect(source.getByRole('checkbox', { name: 'Toggle task' }).nth(0)).toBeChecked()
   await expect(source.locator('.cm-md-task-done')).toHaveText('First task')
+})
+
+test('toggles Write | Read mode and navigates past notes via Calendar dots and Entries tab', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  await source.fill('# Diary 2026-12-04\n\nToday entry.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Navigate to 2026-12-01 and create a past note.
+  const dateTrigger = page.getByRole('button', { name: /Journal date:/ })
+  await dateTrigger.click()
+  const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+  await popover.locator('button[data-date="2026-12-01"]').click()
+  await expect(popover).toBeHidden()
+  await source.fill('# Diary 2026-12-01\n\nEarlier note from Dec 1.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Verify Write | Read toggle renders read-only view and switches back cleanly.
+  const readButton = page.getByRole('button', { name: 'Read', exact: true })
+  const writeButton = page.getByRole('button', { name: 'Write', exact: true })
+  await readButton.click()
+  await expect(readButton).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByLabel('Read note')).toContainText('Earlier note from Dec 1.')
+  await expect(source).toBeHidden()
+  await writeButton.click()
+  await expect(writeButton).toHaveAttribute('aria-pressed', 'true')
+  await expect(source).toBeVisible()
+
+  // Reopen Calendar tab and verify entry dots appear only on dates with saved notes.
+  await dateTrigger.click()
+  await expect(popover).toBeVisible()
+  await expect(popover.locator('button[data-date="2026-12-01"]')).toHaveAttribute('data-has-entry', 'true')
+  await expect(popover.locator('button[data-date="2026-12-04"]')).toHaveAttribute('data-has-entry', 'true')
+  await expect(popover.locator('button[data-date="2026-12-02"]')).not.toHaveAttribute('data-has-entry', 'true')
+
+  // Browsing to an empty month shows no error and a quiet empty state in Entries.
+  await popover.getByRole('button', { name: 'Previous month' }).click()
+  await expect(popover.locator('.date-month-title')).toHaveText('November 2026')
+  await popover.getByRole('tab', { name: 'Entries' }).click()
+  await expect(popover.getByText('No entries in this month.')).toBeVisible()
+  await popover.getByRole('button', { name: 'Next month' }).click()
+
+  // Entries tab lists only existing notes newest-first and jumps to the selected date.
+  const entries = popover.locator('.date-entry-item')
+  await expect(entries).toHaveCount(2)
+  await expect(entries.nth(0)).toContainText('4 Des · Jumat')
+  await expect(entries.nth(1)).toContainText('1 Des · Selasa')
+  await entries.nth(0).click()
+  await expect(popover).toBeHidden()
+  await expect(source).toContainText('Today entry.')
+
+  // Escape and outside clicks close the popover cleanly.
+  await dateTrigger.click()
+  await expect(popover).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(popover).toBeHidden()
+
+  await dateTrigger.click()
+  await expect(popover).toBeVisible()
+  await page.locator('.masthead').click()
+  await expect(popover).toBeHidden()
 })

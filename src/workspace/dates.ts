@@ -53,6 +53,25 @@ export function offsetDate(date: string, days: number) {
   return moment.toISOString().slice(0, 10)
 }
 
+export function offsetMonth(month: string, delta: number) {
+  const [yearPart, monthPart] = month.split('-')
+  const year = Number(yearPart)
+  const index = Number(monthPart) - 1
+  if (!Number.isInteger(year) || !Number.isInteger(index)) return month
+  const total = Math.min(Math.max(year * 12 + index + delta, 1000 * 12), 9999 * 12 + 11)
+  return String(Math.floor(total / 12)).padStart(4, '0') + '-' + String((total % 12) + 1).padStart(2, '0')
+}
+
+export function monthDays(month: string) {
+  const first = dateObject(month + '-01')
+  const firstWeekday = (first.getUTCDay() + 6) % 7
+  const year = first.getUTCFullYear()
+  const monthIndex = first.getUTCMonth()
+  const count = new Date(Date.UTC(year, monthIndex + 1, 0, 12)).getUTCDate()
+  const days = Array.from({ length: count }, (_, day) => month + '-' + String(day + 1).padStart(2, '0'))
+  return { firstWeekday, days }
+}
+
 export function monthFolder(date: string, locale: Locale) {
   const month = new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }).format(dateObject(date))
   return date.slice(5, 7) + '-' + month

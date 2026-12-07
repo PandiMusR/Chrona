@@ -3,8 +3,9 @@ import { BlobReader, BlobWriter, ZipReader, ZipWriter, configure } from '@zip.js
 import { describe, expect, it } from 'vitest'
 import { ZipBackup } from '../src/storage/backup'
 import { LocalProvider } from '../src/storage/local'
-import { storagePath } from '../src/storage/provider'
-import { dateAt, defaultPreferences, monthFolder, noteTemplate, timeAt } from '../src/workspace/dates'
+import { fileName, StorageError, storagePath } from '../src/storage/provider'
+import type { StorageProvider } from '../src/storage/provider'
+import { dateAt, defaultPreferences, monthDays, monthFolder, noteTemplate, offsetMonth, timeAt } from '../src/workspace/dates'
 import { insertEntry, toggleTask } from '../src/workspace/markdown'
 import { NoteSession } from '../src/workspace/session'
 import { WorkspaceFiles } from '../src/workspace/workspace'
@@ -34,6 +35,101 @@ describe('workspace Markdown', () => {
     expect(inserted.source).toContain('```\n\n## 22:45 WIB\n\n\n---')
     expect(inserted.source[inserted.cursor]).toBe('\n')
     expect(toggleTask('> - [ ] task\n', 5, true)).toBe('> - [x] task\n')
+    expect(offsetMonth('2026-12', 1)).toBe('2027-01')
+    expect(offsetMonth('2026-01', -1)).toBe('2025-12')
+    expect(monthDays('2024-02')).toMatchObject({ firstWeekday: 3, days: expect.arrayContaining(['2024-02-29']) })
+    expect(monthDays('2024-02').days).toHaveLength(29)
+  })
+
+  it('indexes month entries from directory listings only, handles missing or dual-locale folders, and invalidates on note creation or deletion', async () => {
+    const { local, workspace } = setup()
+    let listCalls = 0
+    let readCalls = 0
+    const spyProvider: StorageProvider = {
+      list(directory, signal) {
+        listCalls += 1
+        return local.list(directory, signal)
+      },
+      read(target, signal) {
+        readCalls += 1
+        return local.read(target, signal)
+      },
+      write: (file, signal) => local.write(file, signal),
+      delete: (target, condition, signal) => local.delete(target, condition, signal),
+      writeBatch: (files, signal, guards) => local.writeBatch(files, signal, guards),
+    }
+    const indexed = new WorkspaceFiles(spyProvider)
+
+    // Missing month folder returns an empty set without error and caches the result.
+    expect([...await indexed.listMonthDates('Diary', '2026-11')]).toEqual([])
+    expect(readCalls).toBe(0)
+    const callsAfterFirstMissing = listCalls
+    expect([...await indexed.listMonthDates('Diary', '2026-11')]).toEqual([])
+    expect(listCalls).toBe(callsAfterFirstMissing)
+
+    // Populating Indonesian + English folders plus an attachment and non-date markdown file.
+    await local.write({
+      path: storagePath('Diary/2026/12-Desember/2026-12-04.md'),
+      condition: { kind: 'create' },
+      bytes: new Blob(['id entry']),
+    })
+    await local.write({
+      path: storagePath('Diary/2026/12-December/2026-12-06.md'),
+      condition: { kind: 'create' },
+      bytes: new Blob(['en entry']),
+    })
+    await local.write({
+      path: storagePath('Diary/2026/12-Desember/2026-12-06.conflict.md'),
+      condition: { kind: 'create' },
+      bytes: new Blob(['conflict']),
+    })
+    await local.write({
+      path: storagePath('Diary/2026/12-Desember/notes.md'),
+      condition: { kind: 'create' },
+      bytes: new Blob(['ignored']),
+    })
+    await local.write({
+      path: storagePath('Diary/2026/12-Desember/attachments/2026-12-04_2302.png'),
+      condition: { kind: 'create' },
+      bytes: new Blob(['img']),
+    })
+
+    const decDates = await indexed.listMonthDates('Diary', '2026-12')
+    expect([...decDates].sort()).toEqual(['2026-12-04', '2026-12-06'])
+    expect(readCalls).toBe(0)
+
+    // Cached hit avoids further StorageProvider.list calls.
+    const callsAfterDec = listCalls
+    await indexed.listMonthDates('Diary', '2026-12')
+    expect(listCalls).toBe(callsAfterDec)
+
+    // Creating a new note via WorkspaceFiles.save invalidates that month's cache.
+    const newNotePath = storagePath('Diary/2026/12-Desember/2026-12-07.md')
+    const saved = await indexed.save({ path: newNotePath, source: '', revision: null, exists: false }, 'today')
+    expect([...await indexed.listMonthDates('Diary', '2026-12')].sort()).toEqual(['2026-12-04', '2026-12-06', '2026-12-07'])
+    expect(listCalls).toBeGreaterThan(callsAfterDec)
+
+    // Updating an existing note keeps the cache warm.
+    const callsBeforeUpdate = listCalls
+    await indexed.save(saved, 'today updated')
+    await indexed.listMonthDates('Diary', '2026-12')
+    expect(listCalls).toBe(callsBeforeUpdate)
+
+    // Deleting a conflict copy invalidates the month's cache.
+    const copy = await indexed.saveCopy(saved, '2026-12-08', 'copy')
+    expect([...await indexed.listMonthDates('Diary', '2026-12')]).toContain('2026-12-08')
+    await indexed.deleteCopy(copy)
+    expect([...await indexed.listMonthDates('Diary', '2026-12')]).not.toContain('2026-12-08')
+
+    // Provider throwing not-found on list() is treated as empty.
+    const throwingFiles = new WorkspaceFiles({
+      ...spyProvider,
+      async list(dir) {
+        throw new StorageError('not-found', 'Missing folder', dir ?? undefined)
+      },
+    })
+    expect([...await throwingFiles.listMonthDates('Progress', '2026-10')]).toEqual([])
+    expect(fileName(newNotePath)).toBe('2026-12-07.md')
   })
 
   it('keeps an existing month folder when switching locale', async () => {

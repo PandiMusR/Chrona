@@ -80,7 +80,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
   onDelete(path: StoragePath): void
 }) {
   const state = useSyncExternalStore(session.subscribe, session.snapshot)
-  const [mode, setMode] = useState<'write' | 'preview'>('write')
+  const [mode, setMode] = useState<'write' | 'read'>('write')
   const [cursor, setCursor] = useState<{ position: number }>()
   const [attach, setAttach] = useState<{ file?: File }>()
   const [lightbox, setLightbox] = useState<StoragePath>()
@@ -126,7 +126,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
       <div className="note-bar">
         <div className="view-toggle" role="group" aria-label="Note view">
           <button type="button" aria-pressed={mode === 'write'} onClick={() => setMode('write')}>Write</button>
-          <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
+          <button type="button" aria-pressed={mode === 'read'} onClick={() => setMode('read')}>Read</button>
         </div>
         <span className={'save-status' + (state.error ? ' status-error' : '')} role="status">
           <span className="save-dot" aria-hidden="true" /><span className="save-label">{labels[state.status]}</span>
@@ -176,7 +176,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
         <MarkdownEditor ref={editor} value={state.draft} onChange={(value, immediate) => session.edit(value, immediate)}
           notePath={state.note.path} onAttachment={(path) => { setNotice(''); setLightbox(path) }}
           disabled={disabled} hidden={mode !== 'write'} cursor={cursor} onAttachFile={(file) => setAttach({ file })} />
-        {mode === 'preview' && <MarkdownPreview source={state.draft} path={state.note.path} disabled={disabled}
+        {mode === 'read' && <MarkdownPreview source={state.draft} path={state.note.path} disabled={disabled}
           onAttachment={(path) => { setNotice(''); setLightbox(path) }}
           onToggle={(rendered, offset, checked) => {
             if (session.snapshot().draft === rendered) session.edit(toggleTask(rendered, offset, checked), true)
@@ -218,6 +218,8 @@ export function App() {
   const [reconnecting, setReconnecting] = useState(false)
   const [driveError, setDriveError] = useState('')
   const [files, setFiles] = useState(localFiles)
+  const loadMonthDates = useCallback((month: string, signal: AbortSignal) =>
+    files.listMonthDates(selection.workspace, month, signal), [files, selection.workspace])
   const [storageReady, setStorageReady] = useState(false)
   const [onboarding, setOnboarding] = useState<'choose' | 'reconnect'>()
   const [ingressSignIn, setIngressSignIn] = useState(false)
@@ -471,7 +473,8 @@ export function App() {
           setOnboarding(undefined)
         } else openSettings(mode)
       }} /> : <>
-      <DateHeader date={selection.date} today={today} locale={preferences.locale}
+      <DateHeader date={selection.date} today={today} locale={preferences.locale} workspace={selection.workspace}
+        loadMonthDates={loadMonthDates} cacheVersion={refresh}
         onDate={(date) => navigate({ ...selection, date, path: undefined })}
         onToday={() => navigate({ ...selection, date: dateAt(preferences.timeZone), path: undefined })} />
       {pwa.updateReady && <div className="update-bar" role="status">
@@ -517,7 +520,10 @@ export function App() {
           drive?.auth.signOut()
           setDriveError('')
         }}
-        onRestore={() => { if (!connection && !drive) setRefresh((count) => count + 1) }} requestInstall={pwa.requestInstall}
+        onRestore={() => {
+          localFiles.invalidateMonthCache()
+          if (!connection && !drive) setRefresh((count) => count + 1)
+        }} requestInstall={pwa.requestInstall}
         onChronaSignOut={ingressSignIn ? signOutOfChrona : undefined} />
     </Suspense>}
   </div>
