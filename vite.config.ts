@@ -3,8 +3,18 @@ import react from '@vitejs/plugin-react'
 import tailwind from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
+function normalizeBasePath(value: string | undefined) {
+  const trimmed = value?.trim()
+  if (!trimmed) return '/'
+  if (trimmed === './') return './'
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`
+}
+
+const base = normalizeBasePath(process.env.VITE_BASE_PATH)
+
 export default defineConfig({
-  base: './',
+  base,
   build: {
     rolldownOptions: {
       output: {
@@ -24,16 +34,16 @@ export default defineConfig({
         name: 'Chrona',
         short_name: 'Chrona',
         description: 'Private diary and daily progress notes.',
-        id: './',
-        start_url: './',
-        scope: './',
+        id: base,
+        start_url: base,
+        scope: base,
         display: 'standalone',
         theme_color: '#FAF9F6',
         background_color: '#FAF9F6',
         icons: [
-          { src: 'chrona-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: 'chrona-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-          { src: 'chrona-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: `${base}chrona-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: `${base}chrona-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: `${base}chrona-maskable.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {

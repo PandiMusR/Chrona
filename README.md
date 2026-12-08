@@ -1,6 +1,10 @@
 # Chrona
 
+[![CI](https://github.com/PandiMusR/Chrona/actions/workflows/ci.yml/badge.svg)](https://github.com/PandiMusR/Chrona/actions/workflows/ci.yml)
+
 Chrona is a quiet, self-hostable journal for daily notes and progress. Write in Markdown, keep attachments as their original bytes, and organize everything by date. The resulting files can travel with you and open in any Markdown editor.
+
+**[Try Live Demo](https://pandimusr.github.io/Chrona/)** — runs 100% locally in your browser with offline PWA support (no server or account required).
 
 ## Screenshots
 
@@ -56,7 +60,15 @@ npm run test:browser
 
 ## Self-host with Docker
 
-### Local only
+### Quick start (prebuilt image)
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 -v chrona_data:/data ghcr.io/pandimusr/chrona:latest
+```
+
+Open `http://localhost:8080`. Multi-arch images (`linux/amd64` and `linux/arm64`) are published to GHCR on release tags.
+
+### Local only (build with Compose)
 
 ```sh
 docker compose up --build
