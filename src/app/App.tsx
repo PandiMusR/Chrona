@@ -1,8 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { AccountWebDAV } from '../../shared/dav-paths'
 import { FormattingTools } from '../editor/FormattingTools'
 import type { EditorCommands } from '../editor/MarkdownEditor'
 import { AttachDialog } from '../features/AttachDialog'
+import { SearchDialog } from '../features/SearchDialog'
 import { StorageOnboarding } from '../features/StorageOnboarding'
 import type { WebDAVConnection } from '../features/StorageSettings'
 import { usePwa } from '../pwa/usePwa'
@@ -17,7 +18,7 @@ import type { Revision, StoragePath } from '../storage/provider'
 import { rememberedConnection, rememberConnection } from '../storage/webdav/credentials'
 import { dateAt, defaultPreferences, isDate, noteTemplate, timeAt, validZone } from '../workspace/dates'
 import type { Preferences, Workspace } from '../workspace/dates'
-import { insertEntry, toggleTask } from '../workspace/markdown'
+import { appendUnfinishedTasks, insertEntry, toggleTask } from '../workspace/markdown'
 import { NoteSession } from '../workspace/session'
 import { WorkspaceFiles } from '../workspace/workspace'
 import type { Note } from '../workspace/workspace'
@@ -85,8 +86,12 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
   const [attach, setAttach] = useState<{ file?: File }>()
   const [lightbox, setLightbox] = useState<StoragePath>()
   const [notice, setNotice] = useState('')
+  const [pulling, setPulling] = useState(false)
+  const pullAbort = useRef<AbortController | undefined>(undefined)
   const editor = useRef<EditorCommands>(null)
   const loadAttachment = useCallback((path: StoragePath, signal: AbortSignal) => files.readAttachment(path, signal), [files])
+
+  useEffect(() => () => pullAbort.current?.abort(), [])
   const disabled = state.busy
   const isCopy = fileName(state.note.path).endsWith('.conflict.md')
   const choices = [...new Set([state.note.path, ...paths])]
@@ -121,6 +126,36 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
       removed.shared ? 'Link removed. Another note still uses the original file.' : 'Attachment removed.')
   }
 
+  async function pullUnfinished() {
+    if (disabled || pulling || state.status === 'conflict') return
+    pullAbort.current?.abort()
+    const controller = new AbortController()
+    pullAbort.current = controller
+    setPulling(true)
+    setNotice('')
+    try {
+      const prior = await files.findMostRecentPriorNote(selection.workspace, selection.date, preferences, controller.signal)
+      if (controller.signal.aborted) return
+      if (!prior) {
+        setNotice('No prior unfinished tasks found.')
+        return
+      }
+      const { source, added } = appendUnfinishedTasks(session.snapshot().draft, prior.source)
+      if (added.length === 0) {
+        setNotice('No prior unfinished tasks found.')
+        return
+      }
+      setMode('write')
+      session.edit(source, true)
+      const priorLabel = fileName(prior.path).replace(/(?:_\d+\.conflict|\.conflict)?\.md$/u, '')
+      setNotice(`Pulled ${added.length} unfinished ${added.length === 1 ? 'task' : 'tasks'} from ${priorLabel}.`)
+    } catch (error) {
+      if (!controller.signal.aborted) setNotice(messageFor(error))
+    } finally {
+      if (!controller.signal.aborted) setPulling(false)
+    }
+  }
+
   return <>
     <section className="writing-surface" aria-label="Daily note">
       <div className="note-bar">
@@ -141,6 +176,9 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
               session.edit(entry.source, true)
               setCursor({ position: entry.cursor })
             }}><Icon name="plus" /> Entry</button>}
+          {selection.workspace === 'Progress' && <button type="button" className="pull-button"
+            disabled={disabled || pulling || state.status === 'conflict'}
+            onClick={() => void pullUnfinished()}>{pulling ? 'Pulling…' : 'Pull unfinished'}</button>}
           <button type="button" className="icon-button attach-button" aria-label="Attach file or photo" title="Attach file or photo"
             disabled={disabled} onClick={() => setAttach({})}><Icon name="attach" /></button>
         </div>
@@ -211,6 +249,7 @@ export function App() {
   const [loadError, setLoadError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [settings, setSettings] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [initialMode, setInitialMode] = useState<StorageMode>()
   const [updateError, setUpdateError] = useState('')
   const [connection, setConnection] = useState<WebDAVConnection>()
@@ -308,6 +347,32 @@ export function App() {
       document.removeEventListener('visibilitychange', flushOnHide)
     }
   }, [])
+
+  useEffect(() => {
+    if (onboarding) return
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setSettings(false)
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
+  }, [onboarding])
+
+  const searchDrafts = useMemo(() => {
+    const drafts = new Map<StoragePath, { date: string; source: string }>()
+    if (!searchOpen) return drafts
+    for (const [path, session] of sessions.current) {
+      const snapshot = session.snapshot()
+      const match = /^(\d{4}-\d{2}-\d{2})/u.exec(fileName(path))
+      if (match?.[1] && (snapshot.note.exists || snapshot.draft !== noteTemplate(selection.workspace, match[1], preferences.locale))) {
+        drafts.set(path, { date: match[1], source: snapshot.draft })
+      }
+    }
+    return drafts
+  }, [searchOpen, selection.workspace, preferences.locale])
 
   function navigate(next: Selection) {
     if (!isDate(next.date)) return
@@ -463,8 +528,12 @@ export function App() {
           {workspace}
         </button>)}
       </nav>
-      <button type="button" className="icon-button settings-button" aria-label="Settings" title="Settings"
-        onClick={() => openSettings()}><Icon name="settings" /><span>Settings</span></button>
+      <div className="masthead-actions">
+        {!onboarding && <button type="button" className="icon-button search-button" aria-label="Search notes"
+          title="Search notes (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" /></button>}
+        <button type="button" className="icon-button settings-button" aria-label="Settings" title="Settings"
+          onClick={() => openSettings()}><Icon name="settings" /><span>Settings</span></button>
+      </div>
     </header>
     <main className="main-content">
       {onboarding ? <StorageOnboarding reconnect={onboarding === 'reconnect'} choose={(mode) => {
@@ -526,5 +595,17 @@ export function App() {
         }} requestInstall={pwa.requestInstall}
         onChronaSignOut={ingressSignIn ? signOutOfChrona : undefined} />
     </Suspense>}
+    {searchOpen && !onboarding && <SearchDialog
+      workspace={selection.workspace}
+      month={selection.date.slice(0, 7)}
+      locale={preferences.locale}
+      files={files}
+      drafts={searchDrafts}
+      onSelect={(hit) => {
+        setSearchOpen(false)
+        navigate({ workspace: selection.workspace, date: hit.date, path: hit.path })
+      }}
+      onClose={() => setSearchOpen(false)}
+    />}
   </div>
 }

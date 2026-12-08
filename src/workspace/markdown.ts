@@ -146,3 +146,53 @@ export function toggleTask(source: string, offset: number, checked: boolean) {
   if (!/^\[[ xX]\]$/.test(source.slice(offset - 1, offset + 2))) return source
   return source.slice(0, offset) + (checked ? 'x' : ' ') + source.slice(offset + 1)
 }
+
+export function extractUnfinishedTasks(source: string): string[] {
+  const tree = parser.parse(source)
+  const tasks: string[] = []
+  const seen = new Set<string>()
+  visit(tree, (node) => {
+    if (node.type !== 'listItem' || node.checked !== false) return
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start === undefined || end === undefined) return
+    const nestedList = node.children.find((child) => child.type === 'list')
+    const stop = nestedList?.position?.start.offset ?? end
+    const item = source.slice(start, stop).trimEnd().replace(/\r\n/gu, '\n')
+    const content = item.replace(/^(?:[-*+]|\d{1,9}[.)])[ \t]+\[ \][ \t]*/u, '').trim()
+    if (!content || seen.has(item)) return
+    seen.add(item)
+    tasks.push(item)
+  })
+  return tasks
+}
+
+export function appendUnfinishedTasks(currentSource: string, priorSource: string): { source: string; added: string[] } {
+  const existing = new Set(extractUnfinishedTasks(currentSource))
+  const added = extractUnfinishedTasks(priorSource).filter((task) => !existing.has(task))
+  if (added.length === 0) return { source: currentSource, added: [] }
+
+  const newline = trailingNewline(currentSource)
+  const tree = parser.parse(currentSource)
+  const heading = attachmentsHeading(tree)
+  let offset = heading?.position?.start.offset ?? currentSource.length
+  if (heading) {
+    const previous = tree.children[tree.children.indexOf(heading) - 1]
+    if (previous?.type === 'thematicBreak') offset = previous.position?.start.offset ?? offset
+  }
+
+  const after = currentSource.slice(offset)
+  const before = after ? currentSource.slice(0, offset).trimEnd() : currentSource.slice(0, offset)
+  const trimmedBefore = before.trimEnd()
+  const lastLine = trimmedBefore.slice(trimmedBefore.lastIndexOf('\n') + 1)
+  const endsWithList = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/u.test(lastLine) && !before.endsWith(newline.repeat(2))
+  const separator = endsWithList
+    ? (before.endsWith(newline) ? '' : newline)
+    : sectionBreak(before, newline)
+  const block = added.map((task) => task.replace(/\n/gu, newline)).join(newline)
+  const prefix = before + separator + block + newline
+  return {
+    source: after ? prefix + newline + after : prefix,
+    added,
+  }
+}

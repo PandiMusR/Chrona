@@ -481,3 +481,121 @@ test('toggles Write | Read mode and navigates past notes via Calendar dots and E
   await page.locator('.masthead').click()
   await expect(popover).toBeHidden()
 })
+
+test('searches notes with Ctrl+K and the top-bar button across This month and All months', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  await source.fill('# Diary 2026-12-04\n\nPlanning the harbor walk.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await expect(page.getByRole('button', { name: /Journal date:/ })).toContainText('2 Des')
+  await source.fill('# Diary 2026-12-02\n\nFound a quiet Harbor bench.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: /Journal date:/ }).click()
+  const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+  await popover.getByRole('button', { name: 'Previous month' }).click()
+  await popover.locator('button[data-date="2026-11-28"]').click()
+  await source.fill('# Diary 2026-11-28\n\nNovember harbor fog.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Today', exact: true }).click()
+  await page.getByRole('button', { name: 'Progress Notes' }).click()
+  await source.fill('# Progress 2026-12-04\n\nProgress harbor task.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Diary', exact: true }).click()
+  await expect(source).toContainText('Planning the harbor walk.')
+
+  // Open via Ctrl+K, verify default This month scope and keyboard navigation.
+  await page.keyboard.press('Control+k')
+  const searchDialog = page.getByRole('dialog', { name: 'Search Diary' })
+  await expect(searchDialog).toBeVisible()
+  const searchInput = searchDialog.getByRole('textbox', { name: 'Search notes' })
+  await expect(searchInput).toBeFocused()
+  await expect(searchDialog.getByRole('button', { name: 'This month' })).toHaveAttribute('aria-pressed', 'true')
+
+  await searchInput.fill('harbor')
+  const options = searchDialog.getByRole('option')
+  await expect(options).toHaveCount(2)
+  await expect(options.nth(0)).toHaveAttribute('data-date', '2026-12-04')
+  await expect(options.nth(1)).toHaveAttribute('data-date', '2026-12-02')
+  await expect(options.nth(1).locator('mark')).toHaveText('Harbor')
+
+  await page.keyboard.press('ArrowDown')
+  await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Enter')
+  await expect(searchDialog).toBeHidden()
+  await expect(source).toContainText('Found a quiet Harbor bench.')
+
+  // Top-bar Search button opens the dialog and Escape closes it.
+  await page.getByRole('button', { name: 'Search notes' }).click()
+  await expect(searchDialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(searchDialog).toBeHidden()
+
+  // Switching to All months finds older months and clicking opens the note.
+  await page.getByRole('button', { name: 'Search notes' }).click()
+  await searchDialog.getByRole('button', { name: 'All months' }).click()
+  await searchInput.fill('harbor')
+  await expect(options).toHaveCount(3)
+  await expect(options.nth(2)).toHaveAttribute('data-date', '2026-11-28')
+  await options.nth(2).click()
+  await expect(searchDialog).toBeHidden()
+  await expect(source).toContainText('November harbor fog.')
+})
+
+test('pulls unfinished checklists from the most recent prior Progress note', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  await expect(page.getByRole('button', { name: 'Pull unfinished' })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Progress Notes' }).click()
+  const pullButton = page.getByRole('button', { name: 'Pull unfinished' })
+  await expect(pullButton).toBeVisible()
+
+  await pullButton.click()
+  await expect(page.getByText('No prior unfinished tasks found.')).toBeVisible()
+
+  // Create a prior-month Progress note with completed, unfinished, and fenced tasks.
+  await page.getByRole('button', { name: /Journal date:/ }).click()
+  const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+  await popover.getByRole('button', { name: 'Previous month' }).click()
+  await popover.locator('button[data-date="2026-11-30"]').click()
+  await source.fill([
+    '# Progress 2026-11-30',
+    '',
+    '- [x] Finished yesterday',
+    '- [ ] Ship release',
+    '- [ ] Review docs',
+    '',
+    '```md',
+    '- [ ] Ignored code fence task',
+    '```',
+    '',
+  ].join('\n'))
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Today', exact: true }).click()
+  await source.fill('# Progress 2026-12-04\n\n- [ ] Review docs\n')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await pullButton.click()
+  await expect(page.getByText('Pulled 1 unfinished task from 2026-11-30.')).toBeVisible()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(source).toContainText('Ship release')
+  await expect(source).toContainText('Review docs')
+  await expect(source).not.toContainText('Finished yesterday')
+  await expect(source).not.toContainText('Ignored code fence task')
+
+  await page.reload()
+  await page.getByRole('button', { name: 'Progress Notes' }).click()
+  await expect(source).toContainText('Ship release')
+  const checkboxes = source.getByRole('checkbox', { name: 'Toggle task' })
+  await expect(checkboxes).toHaveCount(2)
+
+  await pullButton.click()
+  await expect(page.getByText('No prior unfinished tasks found.')).toBeVisible()
+})

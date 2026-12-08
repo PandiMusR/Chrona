@@ -1,8 +1,10 @@
 import { fileName, messageFor, parentPath, StorageError, storagePath } from '../storage/provider'
-import type { FileWrite, Revision, StoragePath, StorageProvider, WriteCondition } from '../storage/provider'
-import { isDate, monthPath, noteTemplate, timeAt } from './dates'
+import type { FileWrite, Revision, StorageEntry, StoragePath, StorageProvider, WriteCondition } from '../storage/provider'
+import { isDate, monthPath, noteTemplate, offsetMonth, timeAt } from './dates'
 import type { Preferences, Workspace } from './dates'
 import { hasAttachment, insertAttachment, unlinkAttachment } from './markdown'
+import { extractSearchSnippet, mapWithConcurrency } from './search'
+import type { SearchSnippet } from './search'
 
 export interface Note {
   path: StoragePath
@@ -14,6 +16,28 @@ export interface Note {
 export interface Day {
   note: Note
   paths: readonly StoragePath[]
+}
+
+export interface NoteRef {
+  readonly date: string
+  readonly path: StoragePath
+}
+
+export interface NoteSearchHit extends NoteRef {
+  readonly snippet: SearchSnippet
+}
+
+const noteFilePattern = /^(\d{4}-\d{2}-\d{2})(?:_\d+\.conflict|\.conflict)?\.md$/u
+
+function sortNoteRefs<T extends NoteRef>(refs: readonly T[]): T[] {
+  return [...refs].sort((left, right) => {
+    const byDate = right.date.localeCompare(left.date)
+    if (byDate !== 0) return byDate
+    const leftConflict = fileName(left.path).includes('.conflict.')
+    const rightConflict = fileName(right.path).includes('.conflict.')
+    if (leftConflict !== rightConflict) return leftConflict ? 1 : -1
+    return left.path.localeCompare(right.path)
+  })
 }
 
 export class AttachmentLinkError extends Error {
@@ -63,7 +87,7 @@ export class WorkspaceFiles {
     else this.monthCache.clear()
   }
 
-  private async listMonthFolder(folder: StoragePath, signal?: AbortSignal) {
+  private async listFolder(folder: StoragePath, signal?: AbortSignal): Promise<readonly StorageEntry[]> {
     try {
       return await this.provider.list(folder, signal)
     } catch (error) {
@@ -72,30 +96,141 @@ export class WorkspaceFiles {
     }
   }
 
+  private collectNoteRefs(listings: readonly (readonly StorageEntry[])[], monthFilter?: string): NoteRef[] {
+    const byPath = new Map<StoragePath, NoteRef>()
+    for (const listing of listings) {
+      for (const entry of listing) {
+        if (entry.kind !== 'file') continue
+        const match = noteFilePattern.exec(fileName(entry.path))
+        const date = match?.[1]
+        if (!date || (monthFilter && !date.startsWith(monthFilter + '-')) || !isDate(date)) continue
+        byPath.set(entry.path, { date, path: entry.path })
+      }
+    }
+    return sortNoteRefs([...byPath.values()])
+  }
+
+  async listMonthNotePaths(workspace: Workspace, month: string, signal?: AbortSignal): Promise<NoteRef[]> {
+    if (!isDate(month + '-01')) return []
+    const folders = [...new Set([
+      monthPath(workspace, month + '-01', 'id-ID'),
+      monthPath(workspace, month + '-01', 'en'),
+    ])]
+    const listings = await Promise.all(folders.map((folder) => this.listFolder(folder, signal)))
+    signal?.throwIfAborted()
+    return this.collectNoteRefs(listings, month)
+  }
+
+  async listAllNotePaths(workspace: Workspace, signal?: AbortSignal, concurrency = 4): Promise<NoteRef[]> {
+    const rootEntries = await this.listFolder(storagePath(workspace), signal)
+    const years = rootEntries
+      .filter((entry) => entry.kind === 'directory' && /^\d{4}$/u.test(fileName(entry.path)))
+      .sort((left, right) => fileName(right.path).localeCompare(fileName(left.path)))
+    if (years.length === 0) return []
+
+    const yearListings = await mapWithConcurrency(years, concurrency, signal, (year) =>
+      this.listFolder(year.path, signal))
+    const months = yearListings
+      .flat()
+      .filter((entry) => entry.kind === 'directory' && /^\d{2}-/u.test(fileName(entry.path)))
+      .sort((left, right) => {
+        const [, leftYear = '', leftMonth = ''] = left.path.split('/')
+        const [, rightYear = '', rightMonth = ''] = right.path.split('/')
+        return `${rightYear}-${rightMonth.slice(0, 2)}`.localeCompare(`${leftYear}-${leftMonth.slice(0, 2)}`)
+      })
+    if (months.length === 0) return []
+
+    const monthListings = await mapWithConcurrency(months, concurrency, signal, (monthDir) =>
+      this.listFolder(monthDir.path, signal))
+    return this.collectNoteRefs(monthListings)
+  }
+
   async listMonthDates(workspace: Workspace, month: string, signal?: AbortSignal): Promise<ReadonlySet<string>> {
     if (!isDate(month + '-01')) return new Set()
     const key = workspace + ':' + month
     const cached = this.monthCache.get(key)
     if (cached) return cached
-    const folders = [...new Set([
-      monthPath(workspace, month + '-01', 'id-ID'),
-      monthPath(workspace, month + '-01', 'en'),
-    ])]
-    const listings = await Promise.all(folders.map((folder) => this.listMonthFolder(folder, signal)))
-    signal?.throwIfAborted()
-    const dates = new Set<string>()
-    const pattern = /^(\d{4}-\d{2}-\d{2})(?:_\d+\.conflict|\.conflict)?\.md$/u
-    for (const listing of listings) {
-      for (const entry of listing) {
-        if (entry.kind !== 'file') continue
-        const match = pattern.exec(fileName(entry.path))
-        if (match?.[1] && match[1].startsWith(month + '-') && isDate(match[1])) {
-          dates.add(match[1])
-        }
-      }
-    }
+    const refs = await this.listMonthNotePaths(workspace, month, signal)
+    const dates = new Set(refs.map((ref) => ref.date))
     this.monthCache.set(key, dates)
     return dates
+  }
+
+  async searchNotes(options: {
+    workspace: Workspace
+    query: string
+    scope: 'month' | 'all'
+    month: string
+    drafts?: ReadonlyMap<StoragePath, { date: string; source: string }>
+    concurrency?: number
+    signal?: AbortSignal
+    onProgress?(hits: readonly NoteSearchHit[]): void
+  }): Promise<NoteSearchHit[]> {
+    if (!options.query.trim()) return []
+    const limit = options.concurrency ?? 4
+    const listed = options.scope === 'month'
+      ? await this.listMonthNotePaths(options.workspace, options.month, options.signal)
+      : await this.listAllNotePaths(options.workspace, options.signal, limit)
+    options.signal?.throwIfAborted()
+
+    const byPath = new Map<StoragePath, NoteRef>(listed.map((ref) => [ref.path, ref]))
+    if (options.drafts) {
+      for (const [path, draft] of options.drafts) {
+        if (!path.startsWith(options.workspace + '/')) continue
+        if (options.scope === 'month' && !draft.date.startsWith(options.month + '-')) continue
+        if (!byPath.has(path)) byPath.set(path, { date: draft.date, path })
+      }
+    }
+
+    const targets = sortNoteRefs([...byPath.values()])
+    const hits: NoteSearchHit[] = []
+    await mapWithConcurrency(targets, limit, options.signal, async (target) => {
+      options.signal?.throwIfAborted()
+      const draft = options.drafts?.get(target.path)
+      let source: string
+      if (draft) {
+        source = draft.source
+      } else {
+        const note = await this.readNote(target.path, '', options.signal)
+        if (!note.exists) return
+        source = note.source
+      }
+      options.signal?.throwIfAborted()
+      const snippet = extractSearchSnippet(source, options.query)
+      if (!snippet) return
+      hits.push({ ...target, snippet })
+      options.onProgress?.(sortNoteRefs(hits))
+    })
+    return sortNoteRefs(hits)
+  }
+
+  async findMostRecentPriorNote(workspace: Workspace, beforeDate: string, preferences: Preferences,
+    signal?: AbortSignal): Promise<Note | undefined> {
+    if (!isDate(beforeDate)) return undefined
+    const currentMonth = beforeDate.slice(0, 7)
+    const previousMonth = offsetMonth(currentMonth, -1)
+
+    const latestBefore = (dates: ReadonlySet<string>) =>
+      [...dates].filter((candidate) => candidate < beforeDate).sort().at(-1)
+
+    let priorDate = latestBefore(await this.listMonthDates(workspace, currentMonth, signal))
+    if (!priorDate && previousMonth !== currentMonth) {
+      priorDate = latestBefore(await this.listMonthDates(workspace, previousMonth, signal))
+    }
+    if (!priorDate) return undefined
+
+    const preferredFolder = monthPath(workspace, priorDate, preferences.locale)
+    const alternateFolder = monthPath(workspace, priorDate, preferences.locale === 'en' ? 'id-ID' : 'en')
+    const folders = [...new Set([preferredFolder, alternateFolder])]
+    for (const folder of folders) {
+      const entries = await this.listFolder(folder, signal)
+      const refs = this.collectNoteRefs([entries]).filter((ref) => ref.date === priorDate)
+      if (refs[0]) {
+        const note = await this.readNote(refs[0].path, '', signal)
+        if (note.exists) return note
+      }
+    }
+    return undefined
   }
 
   async readNote(path: StoragePath, template = '', signal?: AbortSignal): Promise<Note> {
