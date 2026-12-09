@@ -2,12 +2,15 @@ import { useId, useState } from 'react'
 import type { ComponentProps } from 'react'
 import { eyeOffPath, eyePath } from '../../shared/password-visibility'
 
-export function PasswordField({ label, ...input }: Omit<ComponentProps<'input'>, 'type' | 'id'> & { label: string }) {
+export function PasswordField({ label, className, ...input }: Omit<ComponentProps<'input'>, 'type' | 'id'> & {
+  label: string
+  className?: string
+}) {
   const id = useId()
   const [visible, setVisible] = useState(false)
   const action = (visible ? 'Hide ' : 'Show ') + label.toLowerCase()
-  return <div className="password-field">
-    <label htmlFor={id}>{label}</label>
+  return <div className={'password-field' + (className ? ' ' + className : '')}>
+    <label htmlFor={id} className={className ? 'setting-label' : undefined}>{label}</label>
     <div className="password-input">
       <input {...input} id={id} type={visible ? 'text' : 'password'} />
       <button type="button" className="icon-button" aria-label={action} title={action} aria-controls={id}

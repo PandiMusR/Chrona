@@ -67,6 +67,7 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     await expect(editor).toBeVisible()
     await page.getByRole('button', { name: 'Settings' }).click()
     const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByRole('tab', { name: 'Storage' }).click()
     await settings.getByLabel('Storage provider').selectOption('webdav')
     await settings.getByLabel('Connection route').selectOption('nextcloud')
     await expect(settings.getByLabel('Base URL')).toHaveValue(upstream)
@@ -90,6 +91,7 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     await editor.fill('# A new draft')
     await expect(page.getByRole('alert')).toContainText('Close it in Nextcloud Text or unlock it on the server, then retry.')
     await page.getByRole('button', { name: 'Settings' }).click()
+    await settings.getByRole('tab', { name: 'Account' }).click()
     await settings.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(settings.getByRole('alert')).toHaveText('Resolve unsaved notes before signing out.')
     await settings.getByRole('button', { name: 'Close' }).click()
@@ -103,6 +105,7 @@ test('connects through the authenticated same-origin WebDAV proxy from Settings'
     await expect(editor).not.toContainText('A new draft')
     await page.evaluate(async () => { await navigator.serviceWorker.ready })
     await page.getByRole('button', { name: 'Settings' }).click()
+    await settings.getByRole('tab', { name: 'Account' }).click()
     await settings.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page).toHaveURL(origin + '/login')
     await page.goto(origin + '/')
@@ -165,12 +168,14 @@ test('opens a saved account workspace on a fresh device and manages the account 
 
     await other.getByRole('button', { name: 'Settings' }).click()
     const accountSettings = other.getByRole('dialog', { name: 'Settings' })
+    await accountSettings.getByRole('tab', { name: 'Storage' }).click()
     await expect(accountSettings.getByRole('definition').filter({ hasText: /^Connected$/u })).toBeVisible()
     const header = accountSettings.locator('header')
     const initialTop = (await header.boundingBox())!.y
     await accountSettings.evaluate((dialog) => { dialog.scrollTop = dialog.scrollHeight })
     await expect.poll(() => accountSettings.evaluate((dialog) => dialog.scrollTop)).toBeGreaterThan(0)
     expect(Math.abs((await header.boundingBox())!.y - initialTop)).toBeLessThan(1)
+    await accountSettings.getByRole('tab', { name: 'Account' }).click()
     await accountSettings.getByText('Change password', { exact: true }).click()
     const nextPassword = 'test-password-after-change'
     await accountSettings.getByLabel('Current password', { exact: true }).fill(ingress.password)
@@ -183,6 +188,7 @@ test('opens a saved account workspace on a fresh device and manages the account 
     await signIn(page, origin, nextPassword)
     await expect(page.getByRole('textbox', { name: 'Markdown editor' })).toContainText('Shared diary')
 
+    await accountSettings.getByRole('tab', { name: 'Storage' }).click()
     await accountSettings.getByRole('button', { name: 'Clear saved account credentials' }).click()
     await expect(accountSettings.getByText('Saved account credentials cleared.')).toBeVisible()
     expect(account.account.webdav).toBeUndefined()

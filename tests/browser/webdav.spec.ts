@@ -31,6 +31,7 @@ test('connects WebDAV, resolves a remote conflict, remembers only on opt-in, and
     }
 
     let settings = await openSettings()
+    await settings.getByRole('tab', { name: 'Storage' }).click()
     await settings.getByLabel('Storage provider').selectOption('webdav')
     await expect(settings.getByLabel('Remember on this device')).not.toBeChecked()
     await settings.getByLabel('Base URL').fill(mock.origin + '/dav/')
@@ -56,6 +57,7 @@ test('connects WebDAV, resolves a remote conflict, remembers only on opt-in, and
     await page.reload()
     await expect(editor).toContainText('Newer change from another device')
     settings = await openSettings()
+    await settings.getByRole('tab', { name: 'Storage' }).click()
     await settings.getByRole('button', { name: 'Forget credentials' }).click()
     await expect(settings.getByText('App password forgotten.', { exact: false })).toBeVisible()
     await page.reload()

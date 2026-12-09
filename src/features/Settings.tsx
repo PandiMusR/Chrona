@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import type { AccountWebDAV } from '../../shared/dav-paths'
 import { changeAccountPassword } from '../app/account'
 import { Dialog } from '../app/Dialog'
@@ -16,6 +17,13 @@ import { StorageSettings } from './StorageSettings'
 import type { WebDAVConnection } from './StorageSettings'
 
 type Persistence = 'unknown' | 'granted' | 'best-effort' | 'unavailable'
+type SettingsTab = 'general' | 'storage' | 'account'
+
+const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+  { id: 'general', label: 'General' },
+  { id: 'storage', label: 'Storage' },
+  { id: 'account', label: 'Account' },
+]
 
 interface Props {
   onClose(): void
@@ -45,6 +53,7 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
   connection, initialMode, drivePreferences, driveStatus, onDriveSignIn, onDriveSignOut,
   onConnect, onForget, onRestore, requestInstall, onChronaSignOut, accountWebDAV, onUseSavedWebDAV,
   onClearSavedWebDAV }: Props) {
+  const [tab, setTab] = useState<SettingsTab>(() => (initialMode ? 'storage' : 'general'))
   const [locale, setLocale] = useState(preferences.locale)
   const [timeZone, setTimeZone] = useState(preferences.timeZone)
   const [persistence, setPersistence] = useState<Persistence>('unknown')
@@ -54,6 +63,8 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
   const [passwordForm, setPasswordForm] = useState(0)
   const [plan, setPlan] = useState<RestorePlan>()
   const fileInput = useRef<HTMLInputElement>(null)
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const baseId = useId()
   const backup = new ZipBackup(local)
 
   useEffect(() => {
@@ -80,140 +91,195 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
     onClose()
   }
 
-  const remote = !!connection || !!drivePreferences
-  const workspace = <section className="settings-section">
-    <h3>Workspace</h3>
-    <StorageSettings online={online} connection={connection} busy={busy} run={(action) => void handle(action)}
-      mode={initialMode} drivePreferences={drivePreferences} driveStatus={driveStatus}
-      ingressSignIn={!!onChronaSignOut} accountWebDAV={accountWebDAV}
-      onUseSavedWebDAV={onUseSavedWebDAV} onClearSavedWebDAV={onClearSavedWebDAV}
-      onConnect={onConnect} onForget={onForget} onDriveSignIn={onDriveSignIn} onDriveSignOut={onDriveSignOut} />
-    {!remote && <p>{{
-      unknown: 'Checking device storage…',
-      granted: 'Persistent storage is enabled for this browser.',
-      'best-effort': 'Browser storage is active. Export a ZIP to keep a separate backup.',
-      unavailable: 'This browser cannot report persistent storage. Export a ZIP to keep a separate backup.',
-    }[persistence]}</p>}
-    {!remote && persistence === 'best-effort' && navigator.storage?.persist &&
-      <button className="button" disabled={busy} onClick={() => void handle(async () => {
-        const granted = await navigator.storage.persist()
-        setPersistence(granted ? 'granted' : 'best-effort')
-        setNotice(granted ? 'Persistent storage enabled.' : 'The browser kept storage in best-effort mode.')
-      })}>Request persistent storage</button>}
-  </section>
+  function selectTab(next: SettingsTab) {
+    setTab(next)
+    if (!busy) {
+      setNotice('')
+      setError('')
+    }
+  }
 
-  return <Dialog title="Settings" onClose={close} busy={busy} stickyHeader>
-    {initialMode && workspace}
-    <fieldset className="settings-section">
-      <legend>Theme</legend>
-      <div className="theme-choices">
-        {(['light', 'dark', 'system'] as const).map((value) => <label key={value} className="theme-option">
-          <input type="radio" name="theme" value={value} checked={theme === value} onChange={() => onTheme(value)} />
-          <span>{value[0]!.toUpperCase() + value.slice(1)}</span>
-        </label>)}
-      </div>
-    </fieldset>
-    <section className="settings-section">
-      <h3>Dates and time</h3>
-      <form className="settings-form" onSubmit={(event) => {
-        event.preventDefault()
-        if (!validZone(timeZone.trim())) {
-          setError('Enter a valid time zone, such as Asia/Jakarta.')
-          return
-        }
-        onPreferences({ locale, timeZone: timeZone.trim() })
-        setError('')
-        setNotice('Preferences saved.')
-      }}>
-        <label>Date language
-          <select value={locale} onChange={(event) => setLocale(event.target.value === 'en' ? 'en' : 'id-ID')}>
-            <option value="id-ID">Indonesian</option><option value="en">English</option>
-          </select>
-        </label>
-        <label>Time zone
-          <input value={timeZone} onChange={(event) => setTimeZone(event.target.value)} list="time-zones" required />
-          <datalist id="time-zones">
-            {[...new Set(['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC',
-              ...Intl.supportedValuesOf('timeZone')])].map((zone) => <option key={zone} value={zone} />)}
-          </datalist>
-        </label>
-        <button className="button" disabled={busy}>Save preferences</button>
-      </form>
-    </section>
-    {!initialMode && workspace}
-    {onChronaSignOut && <section className="settings-section">
-      <h3>Chrona session</h3>
-      <button className="button" disabled={busy} onClick={() => void handle(onChronaSignOut)}>Sign out</button>
-      <details className="password-settings">
-        <summary>Change password</summary>
-        <form key={passwordForm} className="settings-form" onSubmit={(event) => {
-          event.preventDefault()
-          const values = new FormData(event.currentTarget)
-          const currentPassword = String(values.get('currentPassword') ?? '')
-          const newPassword = String(values.get('newPassword') ?? '')
-          const confirmation = String(values.get('confirmation') ?? '')
-          void handle(async () => {
-            if (newPassword !== confirmation) throw new Error('The new passwords do not match.')
-            await changeAccountPassword({ currentPassword, newPassword, confirmation })
-            setPasswordForm((version) => version + 1)
-            setNotice('Password changed. Other Chrona sessions were signed out.')
-          })
-        }}>
-          <PasswordField label="Current password" name="currentPassword" autoComplete="current-password"
-            required maxLength={1024} disabled={busy} />
-          <PasswordField label="New password" name="newPassword" autoComplete="new-password"
-            required minLength={16} maxLength={1024} disabled={busy} />
-          <PasswordField label="Confirm new password" name="confirmation" autoComplete="new-password"
-            required minLength={16} maxLength={1024} disabled={busy} />
-          <button className="button" disabled={busy}>Update password</button>
-        </form>
-      </details>
-    </section>}
-    <section className="settings-section">
-      <h3>{remote ? 'Local ZIP backup' : 'ZIP backup'}</h3>
-      <div className="button-row">
-        <button className="button" disabled={busy} onClick={() => void handle(async () => {
-          downloadBlob(await backup.export(), 'Chrona-' + dateAt(preferences.timeZone) + '.zip')
-        })}>Export ZIP</button>
-        <input ref={fileInput} type="file" accept=".zip,application/zip" aria-label="Choose ZIP backup" hidden
-          onChange={(event) => {
-            const file = event.target.files?.[0]
-            event.target.value = ''
-            if (!file) return
-            void handle(async () => {
-              if (plan) await backup.discard(plan)
-              setPlan(undefined)
-              setPlan(await backup.inspect(file))
-            })
-          }} />
-        <button className="button" disabled={busy} onClick={() => fileInput.current?.click()}>Import ZIP</button>
-      </div>
-      {plan && <div className="import-plan">
-        <p>{plan.missing.length} new · {plan.identical.length} identical · {plan.conflicts.length} conflicting</p>
-        {plan.conflicts.length > 0 && <><p>These paths already contain different files.</p><ul>
-          {plan.conflicts.map((path) => <li key={path}>{path}</li>)}
-        </ul></>}
-        <div className="button-row">
-          <button className="button primary" disabled={busy || !!plan.conflicts.length} onClick={() => void handle(async () => {
-            await backup.commit(plan)
-            setPlan(undefined)
-            setNotice('Backup restored.')
-            onRestore()
-          })}>Restore files</button>
-          <button className="button" disabled={busy} onClick={() => void handle(async () => {
-            await backup.discard(plan)
-            setPlan(undefined)
-          })}>Cancel import</button>
+  function onTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const current = TABS.findIndex((item) => item.id === tab)
+    if (current < 0) return
+    let next = -1
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (current + 1) % TABS.length
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (current - 1 + TABS.length) % TABS.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = TABS.length - 1
+    if (next < 0) return
+    event.preventDefault()
+    selectTab(TABS[next]!.id)
+    tabRefs.current[next]?.focus()
+  }
+
+  const remote = !!connection || !!drivePreferences
+  const navigation = <nav className="settings-nav" aria-label="Settings sections">
+    <div className="settings-tabs" role="tablist" aria-label="Settings sections" onKeyDown={onTabKeyDown}>
+      {TABS.map((item, index) => <button
+        key={item.id}
+        ref={(node) => { tabRefs.current[index] = node }}
+        type="button"
+        role="tab"
+        id={`${baseId}-tab-${item.id}`}
+        aria-selected={tab === item.id}
+        aria-controls={`${baseId}-panel-${item.id}`}
+        tabIndex={tab === item.id ? 0 : -1}
+        className="settings-tab"
+        onClick={() => selectTab(item.id)}>
+        {item.label}
+      </button>)}
+    </div>
+  </nav>
+
+  return <Dialog title="Settings" onClose={close} busy={busy} className="dialog-settings" navigation={navigation}>
+    <div role="tabpanel" id={`${baseId}-panel-general`} aria-labelledby={`${baseId}-tab-general`} hidden={tab !== 'general'}>
+      <section className="settings-section settings-section--first">
+        <div className="setting-row" role="radiogroup" aria-labelledby={`${baseId}-theme-label`}>
+          <span id={`${baseId}-theme-label`} className="setting-label">Theme</span>
+          <div className="theme-choices">
+            {(['light', 'dark', 'system'] as const).map((value) => <label key={value} className="theme-option">
+              <input type="radio" name="theme" value={value} checked={theme === value} onChange={() => onTheme(value)} />
+              <span>{value[0]!.toUpperCase() + value.slice(1)}</span>
+            </label>)}
+          </div>
         </div>
-      </div>}
-    </section>
-    <section className="settings-section">
-      <h3>Install Chrona</h3>
-      {requestInstall ? <button className="button" onClick={requestInstall}>Install app</button> :
-        <p>Use your browser’s installation menu. On iOS, open Share in Safari and select Add to Home Screen.</p>}
-    </section>
-    {busy && <p role="status">Working…</p>}
-    {notice && <p role="status">{notice}</p>}
-    {error && <p className="status-error" role="alert">{error}</p>}
+      </section>
+      <section className="settings-section">
+        <h3>Dates and time</h3>
+        <form className="settings-form" onSubmit={(event) => {
+          event.preventDefault()
+          if (!validZone(timeZone.trim())) {
+            setError('Enter a valid time zone, such as Asia/Jakarta.')
+            return
+          }
+          onPreferences({ locale, timeZone: timeZone.trim() })
+          setError('')
+          setNotice('Preferences saved.')
+        }}>
+          <label className="setting-row">
+            <span className="setting-label">Date language</span>
+            <select value={locale} onChange={(event) => setLocale(event.target.value === 'en' ? 'en' : 'id-ID')}>
+              <option value="id-ID">Indonesian</option><option value="en">English</option>
+            </select>
+          </label>
+          <label className="setting-row">
+            <span className="setting-label">Time zone</span>
+            <input value={timeZone} onChange={(event) => setTimeZone(event.target.value)} list="time-zones" required />
+            <datalist id="time-zones">
+              {[...new Set(['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC',
+                ...Intl.supportedValuesOf('timeZone')])].map((zone) => <option key={zone} value={zone} />)}
+            </datalist>
+          </label>
+          <div className="setting-row setting-row--actions">
+            <span className="setting-spacer" aria-hidden="true" />
+            <button className="button" disabled={busy}>Save preferences</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <div role="tabpanel" id={`${baseId}-panel-storage`} aria-labelledby={`${baseId}-tab-storage`} hidden={tab !== 'storage'}>
+      <section className="settings-section settings-section--first">
+        <StorageSettings online={online} connection={connection} busy={busy} run={(action) => void handle(action)}
+          mode={initialMode} drivePreferences={drivePreferences} driveStatus={driveStatus}
+          ingressSignIn={!!onChronaSignOut} accountWebDAV={accountWebDAV}
+          onUseSavedWebDAV={onUseSavedWebDAV} onClearSavedWebDAV={onClearSavedWebDAV}
+          onConnect={onConnect} onForget={onForget} onDriveSignIn={onDriveSignIn} onDriveSignOut={onDriveSignOut} />
+        {!remote && <p className="storage-persistence">{{
+          unknown: 'Checking device storage…',
+          granted: 'Persistent storage is enabled for this browser.',
+          'best-effort': 'Browser storage is active. Export a ZIP to keep a separate backup.',
+          unavailable: 'This browser cannot report persistent storage. Export a ZIP to keep a separate backup.',
+        }[persistence]}</p>}
+        {!remote && persistence === 'best-effort' && navigator.storage?.persist &&
+          <button className="button" disabled={busy} onClick={() => void handle(async () => {
+            const granted = await navigator.storage.persist()
+            setPersistence(granted ? 'granted' : 'best-effort')
+            setNotice(granted ? 'Persistent storage enabled.' : 'The browser kept storage in best-effort mode.')
+          })}>Request persistent storage</button>}
+      </section>
+      <section className="settings-section">
+        <h3>{remote ? 'Local ZIP backup' : 'ZIP backup'}</h3>
+        <div className="button-row">
+          <button className="button" disabled={busy} onClick={() => void handle(async () => {
+            downloadBlob(await backup.export(), 'Chrona-' + dateAt(preferences.timeZone) + '.zip')
+          })}>Export ZIP</button>
+          <input ref={fileInput} type="file" accept=".zip,application/zip" aria-label="Choose ZIP backup" hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (!file) return
+              void handle(async () => {
+                if (plan) await backup.discard(plan)
+                setPlan(undefined)
+                setPlan(await backup.inspect(file))
+              })
+            }} />
+          <button className="button" disabled={busy} onClick={() => fileInput.current?.click()}>Import ZIP</button>
+        </div>
+        {plan && <div className="import-plan">
+          <p>{plan.missing.length} new · {plan.identical.length} identical · {plan.conflicts.length} conflicting</p>
+          {plan.conflicts.length > 0 && <><p>These paths already contain different files.</p><ul>
+            {plan.conflicts.map((path) => <li key={path}>{path}</li>)}
+          </ul></>}
+          <div className="button-row">
+            <button className="button primary" disabled={busy || !!plan.conflicts.length} onClick={() => void handle(async () => {
+              await backup.commit(plan)
+              setPlan(undefined)
+              setNotice('Backup restored.')
+              onRestore()
+            })}>Restore files</button>
+            <button className="button" disabled={busy} onClick={() => void handle(async () => {
+              await backup.discard(plan)
+              setPlan(undefined)
+            })}>Cancel import</button>
+          </div>
+        </div>}
+      </section>
+    </div>
+
+    <div role="tabpanel" id={`${baseId}-panel-account`} aria-labelledby={`${baseId}-tab-account`} hidden={tab !== 'account'}>
+      {onChronaSignOut && <section className="settings-section settings-section--first">
+        <h3>Chrona session</h3>
+        <button className="button" disabled={busy} onClick={() => void handle(onChronaSignOut)}>Sign out</button>
+        <details className="password-settings">
+          <summary>Change password</summary>
+          <form key={passwordForm} className="settings-form" onSubmit={(event) => {
+            event.preventDefault()
+            const values = new FormData(event.currentTarget)
+            const currentPassword = String(values.get('currentPassword') ?? '')
+            const newPassword = String(values.get('newPassword') ?? '')
+            const confirmation = String(values.get('confirmation') ?? '')
+            void handle(async () => {
+              if (newPassword !== confirmation) throw new Error('The new passwords do not match.')
+              await changeAccountPassword({ currentPassword, newPassword, confirmation })
+              setPasswordForm((version) => version + 1)
+              setNotice('Password changed. Other Chrona sessions were signed out.')
+            })
+          }}>
+            <PasswordField className="setting-row" label="Current password" name="currentPassword" autoComplete="current-password"
+              required maxLength={1024} disabled={busy} />
+            <PasswordField className="setting-row" label="New password" name="newPassword" autoComplete="new-password"
+              required minLength={16} maxLength={1024} disabled={busy} />
+            <PasswordField className="setting-row" label="Confirm new password" name="confirmation" autoComplete="new-password"
+              required minLength={16} maxLength={1024} disabled={busy} />
+            <div className="setting-row setting-row--actions">
+              <span className="setting-spacer" aria-hidden="true" />
+              <button className="button" disabled={busy}>Update password</button>
+            </div>
+          </form>
+        </details>
+      </section>}
+      <section className={'settings-section' + (onChronaSignOut ? '' : ' settings-section--first')}>
+        <h3>Install Chrona</h3>
+        {requestInstall ? <button className="button" onClick={requestInstall}>Install app</button> :
+          <p>Use your browser’s installation menu. On iOS, open Share in Safari and select Add to Home Screen.</p>}
+      </section>
+    </div>
+
+    {busy && <p className="settings-feedback" role="status">Working…</p>}
+    {notice && <p className="settings-feedback" role="status">{notice}</p>}
+    {error && <p className="settings-feedback status-error" role="alert">{error}</p>}
   </Dialog>
 }

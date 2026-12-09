@@ -115,38 +115,56 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
       'Connected. Existing files need a safe revision before they can be edited.')
   }
 
+  const storageLabel = connection ? 'WebDAV' : drivePreferences ? 'Google Drive' : 'Local workspace'
+  const connectionLabel = accountProvider ? accountStatus : online ? 'Online' : 'Offline'
+  const statusTone = accountProvider
+    ? (accountStatus === 'Connected' ? 'online' : accountStatus === 'Checking…' ? 'checking' : 'error')
+    : drivePreferences
+      ? (driveStatus === 'connected' ? 'online' : driveStatus === 'expired' ? 'error' : 'offline')
+      : (online ? 'online' : 'offline')
+
   return <>
-    <dl className="workspace-status">
-      <dt>Storage</dt><dd>{connection ? 'WebDAV' : drivePreferences ? 'Google Drive' : 'Local workspace'}</dd>
-      <dt>Connection</dt><dd>{accountProvider ? accountStatus : online ? 'Online' : 'Offline'}</dd>
-    </dl>
-    {accountWebDAV && <div className="storage-report">
-      <p>{connection?.profile.useAccount ? 'Using credentials saved to your Chrona account.' :
-        'A WebDAV workspace is saved to your Chrona account.'}</p>
-      <div className="button-row">
-        {!connection?.profile.useAccount && <button type="button" className="button" disabled={busy}
-          onClick={() => run(async () => {
-            await onUseSavedWebDAV(accountWebDAV)
-            setMode('webdav')
-            setProfile(accountProfile(accountWebDAV))
-            setSaveForAccount(true)
-            setRemember(false)
-            setReport('WebDAV connected.')
-          })}>Use saved WebDAV</button>}
-        <button type="button" className="button" disabled={busy} onClick={() => run(async () => {
-          await onClearSavedWebDAV()
-          if (connection?.profile.useAccount) {
-            setMode('local')
-            setProfile(emptyProfile)
-          }
-          setSaveForAccount(false)
-          tested.current = undefined
-          setReport('Saved account credentials cleared.')
-        })}>Clear saved account credentials</button>
+    <div className="storage-summary">
+      <div className="storage-summary-row">
+        <div className="storage-summary-status">
+          <span className={`storage-dot storage-dot--${statusTone}`} aria-hidden="true" />
+          <dl className="workspace-status">
+            <dt className="sr-only">Storage</dt>
+            <dd>{storageLabel}</dd>
+            <span className="storage-summary-sep" aria-hidden="true">·</span>
+            <dt className="sr-only">Connection</dt>
+            <dd>{connectionLabel}</dd>
+          </dl>
+        </div>
+        {accountWebDAV && <div className="storage-summary-actions">
+          {!connection?.profile.useAccount && <button type="button" className="button button-quiet" disabled={busy}
+            onClick={() => run(async () => {
+              await onUseSavedWebDAV(accountWebDAV)
+              setMode('webdav')
+              setProfile(accountProfile(accountWebDAV))
+              setSaveForAccount(true)
+              setRemember(false)
+              setReport('WebDAV connected.')
+            })}>Use saved WebDAV</button>}
+          <button type="button" className="button button-quiet" disabled={busy} onClick={() => run(async () => {
+            await onClearSavedWebDAV()
+            if (connection?.profile.useAccount) {
+              setMode('local')
+              setProfile(emptyProfile)
+            }
+            setSaveForAccount(false)
+            tested.current = undefined
+            setReport('Saved account credentials cleared.')
+          })}>Clear saved account credentials</button>
+        </div>}
       </div>
-    </div>}
+      {accountWebDAV && <p className="storage-summary-note">{connection?.profile.useAccount
+        ? 'Using credentials saved to your Chrona account.'
+        : 'A WebDAV workspace is saved to your Chrona account.'}</p>}
+    </div>
     <div className="settings-form webdav-settings">
-      <label>Storage provider
+      <label className="setting-row">
+        <span className="setting-label">Storage provider</span>
         <select value={mode} disabled={busy} onChange={(event) => {
           setReport('')
           const value = event.target.value
@@ -157,20 +175,24 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
           <option value="gdrive">Google Drive</option>
         </select>
       </label>
-      {mode === 'local' && (connection || drivePreferences) && <button className="button" disabled={busy} onClick={() => run(async () => {
-        await onConnect()
-        setRemember(false)
-        setSaveForAccount(false)
-        setProfile(emptyProfile)
-        tested.current = undefined
-        setReport('Local workspace active.')
-      })}>Use Local storage</button>}
+      {mode === 'local' && (connection || drivePreferences) && <div className="setting-row setting-row--actions">
+        <span className="setting-spacer" aria-hidden="true" />
+        <button className="button" disabled={busy} onClick={() => run(async () => {
+          await onConnect()
+          setRemember(false)
+          setSaveForAccount(false)
+          setProfile(emptyProfile)
+          tested.current = undefined
+          setReport('Local workspace active.')
+        })}>Use Local storage</button>
+      </div>}
     </div>
       {mode === 'webdav' && <form className="settings-form" onSubmit={(event) => {
         event.preventDefault()
         run(() => check(true))
       }}>
-        {(targets.length > 0 || profile.proxyTarget) && <label>Connection route
+        {(targets.length > 0 || profile.proxyTarget) && <label className="setting-row">
+          <span className="setting-label">Connection route</span>
           <select value={profile.proxyTarget ?? ''} disabled={busy} onChange={(event) => chooseTarget(event.target.value)}>
             <option value="">Direct WebDAV</option>
             {targets.map((target) => <option key={target.id} value={target.id}>Proxy · {target.label}</option>)}
@@ -178,20 +200,23 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
               <option value={profile.proxyTarget}>Saved proxy target</option>}
           </select>
         </label>}
-        <label>Base URL
+        <label className="setting-row">
+          <span className="setting-label">Base URL</span>
           <input type="url" placeholder="https://cloud.example.com/remote.php/dav/files/alex/"
             value={profile.baseUrl} onChange={(event) => field('baseUrl', event.target.value)}
             autoCapitalize="none" spellCheck={false} readOnly={!!profile.proxyTarget} disabled={busy} required />
         </label>
-        <label>Root Path
+        <label className="setting-row">
+          <span className="setting-label">Root Path</span>
           <input placeholder="/Personal" value={profile.rootPath} onChange={(event) => field('rootPath', event.target.value)}
             autoCapitalize="none" spellCheck={false} disabled={busy} />
         </label>
-        <label>Username
+        <label className="setting-row">
+          <span className="setting-label">Username</span>
           <input value={profile.username} onChange={(event) => field('username', event.target.value)}
             autoCapitalize="none" autoComplete="off" spellCheck={false} disabled={busy} required />
         </label>
-        <PasswordField label="App Password" value={profile.appPassword}
+        <PasswordField className="setting-row" label="App Password" value={profile.appPassword}
           onChange={(event) => field('appPassword', event.target.value)} autoComplete="off" disabled={busy}
           required={!reuseAccountPassword} placeholder={reuseAccountPassword ? 'Leave blank to keep the saved password' : undefined} />
         {canSaveForAccount && <label className="settings-checkbox">
@@ -205,15 +230,15 @@ export function StorageSettings({ online, busy, connection, mode: initialMode, d
           <input type="checkbox" checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)} />
           Remember on this device
         </label>}
-        {remember && !saveForAccount && <p>The app password is stored in this browser. Scripts on this site can access it. On shared devices, use session-only access.</p>}
-        <details>
+        {remember && !saveForAccount && <p className="settings-hint">The app password is stored in this browser. Scripts on this site can access it. On shared devices, use session-only access.</p>}
+        <details className="webdav-advanced">
           <summary>Advanced WebDAV options</summary>
           <label className="settings-checkbox">
             <input type="checkbox" checked={profile.trustLastModified ?? false} disabled={busy}
               onChange={(event) => field('trustLastModified', event.target.checked)} />
             Trust Last-Modified revisions
           </label>
-          <p>Use this only if every file change on your server produces a distinct timestamp.</p>
+          <p className="settings-hint">Use this only if every file change on your server produces a distinct timestamp.</p>
         </details>
         <div className="button-row">
           <button type="button" className="button" disabled={busy} onClick={() => run(() => check(false))}>Test Connection</button>

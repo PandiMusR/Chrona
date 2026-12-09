@@ -110,6 +110,7 @@ test.describe('Google Drive onboarding with mocked GIS and Drive v3', () => {
     expect(local).not.toContain('mock-token-')
 
     await page.getByRole('button', { name: 'Settings' }).click()
+    await settings.getByRole('tab', { name: 'Storage' }).click()
     await settings.getByRole('button', { name: 'Sign out of Google Drive' }).click()
     await expect(settings.getByText('Google Drive · Signed out')).toBeVisible()
     expect(await page.evaluate(() => (window as Window & { oauthRequests?: unknown[] }).oauthRequests?.length)).toBe(2)

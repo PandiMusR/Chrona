@@ -67,6 +67,7 @@ test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP
   await preview.getByRole('button', { name: 'Close' }).click()
 
   await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('tab', { name: 'Storage' }).click()
   const exportDownload = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Export ZIP' }).click()
   const zip = await (await exportDownload).path()
@@ -76,6 +77,7 @@ test('writes a timestamped entry, preserves the uploaded PNG, and restores a ZIP
     const restored = await restoredContext.newPage()
     await openToday(restored)
     await restored.getByRole('button', { name: 'Settings' }).click()
+    await restored.getByRole('tab', { name: 'Storage' }).click()
     await restored.getByLabel('Choose ZIP backup').setInputFiles(zip)
     await expect(restored.getByText('2 new · 0 identical · 0 conflicting')).toBeVisible()
     await restored.getByRole('button', { name: 'Restore files' }).click()
@@ -187,6 +189,7 @@ test('persists a nested GFM checkbox and cold-starts offline at phone width', as
   await expect(cold.getByRole('checkbox').nth(1)).toBeChecked()
   await expect.poll(() => cold.evaluate(() => document.documentElement.scrollWidth)).toBe(393)
   await cold.getByRole('button', { name: 'Settings' }).click()
+  await cold.getByRole('tab', { name: 'Storage' }).click()
   await expect(cold.getByRole('dialog', { name: 'Settings' }).getByText('Offline', { exact: true })).toBeVisible()
   await expect(cold.getByRole('button', { name: 'Export ZIP' })).toBeVisible()
 })
@@ -277,6 +280,50 @@ test('applies and persists theme overrides and follows system changes in System 
   await expect(root).toHaveAttribute('data-theme', 'light')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(root).toHaveAttribute('data-theme', 'dark')
+})
+
+test('renders Settings in a 3-tab editorial layout on desktop and mobile viewports', async ({ page }) => {
+  await openToday(page)
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  await expect(settings).toBeVisible()
+  await expect(settings).toHaveCSS('background-color', 'rgb(250, 249, 246)')
+
+  const generalTab = settings.getByRole('tab', { name: 'General' })
+  const storageTab = settings.getByRole('tab', { name: 'Storage' })
+  const accountTab = settings.getByRole('tab', { name: 'Account' })
+  await expect(generalTab).toHaveAttribute('aria-selected', 'true')
+  await expect(settings.getByLabel('Date language')).toHaveCSS('font-weight', '400')
+  await expect(settings.getByLabel('Date language')).toHaveCSS('font-size', '14px')
+  await expect(settings.getByLabel('Time zone')).toHaveCSS('font-weight', '400')
+  await expect(settings.getByLabel('Time zone')).toHaveCSS('font-size', '14px')
+
+  // Desktop (> 640px) stacks tabs vertically in the left rail next to the content pane.
+  const desktopTabs = await Promise.all([generalTab.boundingBox(), storageTab.boundingBox(), accountTab.boundingBox()])
+  expect(desktopTabs[1]!.y).toBeGreaterThan(desktopTabs[0]!.y)
+  expect(desktopTabs[0]!.x).toBe(desktopTabs[1]!.x)
+
+  // Keyboard arrow navigation switches tabs and Dark mode uses warm matte charcoal (#181715).
+  await generalTab.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(storageTab).toHaveAttribute('aria-selected', 'true')
+  await expect(settings.getByLabel('Storage provider')).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await expect(accountTab).toHaveAttribute('aria-selected', 'true')
+  await expect(settings.getByRole('heading', { name: 'Install Chrona' })).toBeVisible()
+
+  await generalTab.click()
+  await settings.getByRole('radio', { name: 'Dark' }).check()
+  await expect(settings).toHaveCSS('background-color', 'rgb(24, 23, 21)')
+
+  // Mobile (<= 640px) collapses tabs into a horizontal underline bar below the sticky header.
+  await page.setViewportSize({ width: 390, height: 844 })
+  const headerBox = (await settings.locator('header').boundingBox())!
+  const mobileTabs = await Promise.all([generalTab.boundingBox(), storageTab.boundingBox(), accountTab.boundingBox()])
+  expect(mobileTabs[0]!.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1)
+  expect(Math.abs(mobileTabs[0]!.y - mobileTabs[1]!.y)).toBeLessThan(2)
+  expect(mobileTabs[1]!.x).toBeGreaterThan(mobileTabs[0]!.x)
+  expect(mobileTabs[2]!.x).toBeGreaterThan(mobileTabs[1]!.x)
 })
 
 test('keeps mobile writing controls compact and styles Markdown without altering its source', async ({ page }) => {

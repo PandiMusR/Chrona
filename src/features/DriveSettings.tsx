@@ -49,14 +49,16 @@ export function DriveSettings({ status, preferences, busy, onSignIn, onSignOut, 
       await onSignIn({ rootName, clientIdOverride: form.clientIdOverride.trim() }, effectiveClientId)
     })
   }}>
-    <p role="status">Google Drive · {status === 'connected' ? 'Connected' : status === 'expired' ? 'Sign-in expired' : 'Signed out'}</p>
-    <label>Client ID override
+    <p className="drive-status-line" role="status">Google Drive · {status === 'connected' ? 'Connected' : status === 'expired' ? 'Sign-in expired' : 'Signed out'}</p>
+    <label className="setting-row">
+      <span className="setting-label">Client ID override</span>
       <input value={form.clientIdOverride} autoComplete="off" autoCapitalize="none" spellCheck={false}
         placeholder={clientId ? 'Use deployment client ID' : '…apps.googleusercontent.com'}
         disabled={busy || status === 'connected'}
         onChange={(event) => setForm({ ...form, clientIdOverride: event.target.value })} />
     </label>
-    <label>Root folder name
+    <label className="setting-row">
+      <span className="setting-label">Root folder name</span>
       <input value={form.rootName} disabled={busy || status === 'connected'} required maxLength={128}
         onChange={(event) => setForm({ ...form, rootName: event.target.value })} />
     </label>
