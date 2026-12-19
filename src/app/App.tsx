@@ -248,6 +248,7 @@ export function App() {
   const [open, setOpen] = useState<OpenNote>()
   const [loadError, setLoadError] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [monthCacheVersion, setMonthCacheVersion] = useState(0)
   const [settings, setSettings] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [initialMode, setInitialMode] = useState<StorageMode>()
@@ -329,6 +330,33 @@ export function App() {
       })
     return () => controller.abort()
   }, [selection, preferences, refresh, files, storageReady, onboarding])
+
+  useEffect(() => {
+    if (!storageReady || onboarding || !active) return
+    const session = active.session
+    const controller = new AbortController()
+    const check = () => {
+      if (document.visibilityState !== 'visible') return
+      if (drive && driveStatus !== 'connected') return
+      void session.revalidate({ signal: controller.signal, online: pwa.online }).then((result) => {
+        if (controller.signal.aborted) return
+        if (result === 'created' || result === 'deleted') {
+          setMonthCacheVersion((count) => count + 1)
+        }
+      })
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') check()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', check)
+    return () => {
+      controller.abort()
+      session.abortRevalidate()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', check)
+    }
+  }, [storageReady, onboarding, active, drive, driveStatus, pwa.online])
 
   useEffect(() => {
     function protectDraft(event: BeforeUnloadEvent) {
@@ -543,7 +571,7 @@ export function App() {
         } else openSettings(mode)
       }} /> : <>
       <DateHeader date={selection.date} today={today} locale={preferences.locale} workspace={selection.workspace}
-        loadMonthDates={loadMonthDates} cacheVersion={refresh}
+        loadMonthDates={loadMonthDates} cacheVersion={refresh + monthCacheVersion}
         onDate={(date) => navigate({ ...selection, date, path: undefined })}
         onToday={() => navigate({ ...selection, date: dateAt(preferences.timeZone), path: undefined })} />
       {pwa.updateReady && <div className="update-bar" role="status">

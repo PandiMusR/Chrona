@@ -646,3 +646,32 @@ test('pulls unfinished checklists from the most recent prior Progress note', asy
   await pullButton.click()
   await expect(page.getByText('No prior unfinished tasks found.')).toBeVisible()
 })
+
+test('silently auto-refreshes a clean note on focus and allows continued editing without conflict', async ({ page, context }) => {
+  await openToday(page)
+  const firstSource = editor(page)
+  await firstSource.fill('# Diary\n\nInitial version.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  const other = await context.newPage()
+  await openToday(other)
+  await editor(other).fill('# Diary\n\nUpdated from another device.')
+  await expect(other.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Advance past the focus revalidation cooldown without disturbing real timers.
+  await page.clock.setFixedTime(new Date(fixedTime.getTime() + 4_000))
+  await page.bringToFront()
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('focus'))
+  })
+
+  await expect(firstSource).toContainText('Updated from another device.')
+  await expect(page.getByRole('button', { name: 'Reload Saved' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Force Overwrite' })).toHaveCount(0)
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await firstSource.fill('# Diary\n\nUpdated from another device.\nContinued locally.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reload Saved' })).toHaveCount(0)
+  await expect(other.getByText('Reload Saved')).toHaveCount(0)
+})

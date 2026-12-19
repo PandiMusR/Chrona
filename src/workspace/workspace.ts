@@ -74,7 +74,7 @@ export class WorkspaceFiles {
 
   constructor(private readonly provider: StorageProvider) {}
 
-  private invalidatePath(path: StoragePath) {
+  invalidatePath(path: StoragePath) {
     const workspace = path.split('/')[0]
     const match = /^(\d{4}-\d{2})-\d{2}/.exec(fileName(path))
     if ((workspace === 'Diary' || workspace === 'Progress') && match?.[1]) {
