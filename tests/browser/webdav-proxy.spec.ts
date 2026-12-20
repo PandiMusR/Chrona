@@ -1,4 +1,5 @@
 import { startLocalIfNeeded } from './local-onboarding'
+import { readFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { serve } from '@hono/node-server'
 import { expect, test } from '@playwright/test'
@@ -223,5 +224,89 @@ test('replaces an existing offline shell when sign-in is enabled and keeps local
     await expect(editor).toContainText('A local note')
   } finally {
     await Promise.all([server.close(), account.close()])
+  }
+})
+
+test('loads more than 10 Media tab thumbnails cleanly under the Hono proxy concurrency cap', async ({ page }) => {
+  const png = await readFile(new URL('../../public/chrona-192.png', import.meta.url))
+  const mock = await startMockWebDAV()
+  const upstream = 'https://dav.chrona.test/dav'
+  mock.setFile('/dav/Personal/Diary/2026/12-Desember/2026-12-04.md', '# Diary with many photos')
+  for (let i = 1; i <= 14; i += 1) {
+    const day = String(Math.min(i, 28)).padStart(2, '0')
+    mock.setFile(`/dav/Personal/Diary/2026/12-Desember/attachments/2026-12-${day}_1000.png`, png, 'image/png')
+  }
+
+  let activeImageReads = 0
+  let peakImageReads = 0
+  const proxyStatuses: number[] = []
+  const server = await startChrona()
+  const account = await temporaryAccount(ingress.password)
+  const { origin } = server
+  server.setApp(createApp(loadProxyConfig({
+    CHRONA_PUBLIC_ORIGIN: origin,
+    CHRONA_PROXY_CONCURRENT_REQUESTS: '8',
+    ...ingressEnv,
+    CHRONA_PROXY_TARGETS: JSON.stringify([{ id: 'nextcloud', label: 'Nextcloud', baseUrl: upstream, root: '/Personal' }]),
+  }), {
+    account: account.account,
+    async send(_target, destination, init) {
+      const isPngRead = destination.pathname.endsWith('.png') && (init?.method ?? 'GET') === 'GET'
+      if (isPngRead) {
+        activeImageReads += 1
+        peakImageReads = Math.max(peakImageReads, activeImageReads)
+        await new Promise((resolve) => setTimeout(resolve, 35))
+      }
+      try {
+        return await request(mock.origin + destination.pathname, init)
+      } finally {
+        if (isPngRead) activeImageReads -= 1
+      }
+    },
+  }))
+
+  page.on('response', (response) => {
+    if (response.url().includes('/api/webdav-proxy')) proxyStatuses.push(response.status())
+  })
+
+  try {
+    await signIn(page, origin)
+    await startLocalIfNeeded(page)
+    const editor = page.getByRole('textbox', { name: 'Markdown editor' })
+    await expect(editor).toBeVisible()
+    await page.getByRole('button', { name: 'Settings' }).click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByRole('tab', { name: 'Storage' }).click()
+    await settings.getByLabel('Storage provider').selectOption('webdav')
+    await settings.getByLabel('Connection route').selectOption('nextcloud')
+    await settings.getByLabel('Username').fill('alex')
+    await settings.getByLabel('App Password', { exact: true }).fill('test-app-password')
+    await settings.getByRole('button', { name: 'Use WebDAV' }).click()
+    await expect(settings.getByText('WebDAV connected.')).toBeVisible()
+    await settings.getByRole('button', { name: 'Close' }).click()
+    await expect(editor).toContainText('Diary with many photos')
+
+    await page.getByRole('button', { name: /Journal date:/ }).click()
+    const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+    await popover.getByRole('tab', { name: 'Media' }).click()
+    const tiles = popover.locator('.media-tile')
+    await expect(tiles).toHaveCount(14)
+
+    // Scroll through the media panel so every tile enters the IntersectionObserver viewport.
+    const panel = popover.locator('.date-media-panel')
+    await panel.evaluate((el) => { el.scrollTop = el.scrollHeight })
+    await expect.poll(async () => {
+      return tiles.evaluateAll((nodes) =>
+        nodes.filter((node) => {
+          const img = node.querySelector('img')
+          return img instanceof HTMLImageElement && img.naturalWidth === 192
+        }).length,
+      )
+    }, { timeout: 10_000 }).toBe(14)
+
+    expect(peakImageReads).toBeLessThanOrEqual(3)
+    expect(proxyStatuses).not.toContain(429)
+  } finally {
+    await Promise.all([server.close(), account.close(), mock.close()])
   }
 })

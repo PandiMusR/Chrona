@@ -3,9 +3,10 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { buildMarkdownDecorations } from '../src/editor/markdownPresentation'
+import { createThumbnailQueue, isRetryableThumbnailError, loadThumbnailWithRetry } from '../src/app/MediaGallery'
 import { LocalProvider } from '../src/storage/local'
-import { storagePath } from '../src/storage/provider'
-import type { StorageProvider } from '../src/storage/provider'
+import { StorageError, storagePath } from '../src/storage/provider'
+import type { FileSnapshot, StoragePath, StorageProvider } from '../src/storage/provider'
 import { isImageAttachment, parseAttachmentDate } from '../src/workspace/attachments'
 import { extractTags, findTagMatches, normalizeTag } from '../src/workspace/markdown'
 import { WorkspaceFiles } from '../src/workspace/workspace'
@@ -246,5 +247,80 @@ describe('monthly attachments listing and date parsing', () => {
     const empty = await files.listMonthAttachments('Diary', '2026-10')
     expect(empty).toEqual([])
     expect(readCalls).toBe(0)
+  })
+})
+
+describe('MediaGallery thumbnail concurrency queue and retry', () => {
+  it('caps concurrent thumbnail reads to 3 across 14 items and skips aborted queued tasks', async () => {
+    const queue = createThumbnailQueue(3)
+    let inFlight = 0
+    let maxInFlight = 0
+    const started: number[] = []
+    const controllers = Array.from({ length: 14 }, () => new AbortController())
+
+    const jobs = controllers.map((controller, index) =>
+      queue.schedule(async () => {
+        started.push(index)
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        inFlight -= 1
+        return index
+      }, controller.signal),
+    )
+
+    // Cancel a queued task before it starts; it must reject without invoking the worker.
+    controllers[10]!.abort()
+    const results = await Promise.allSettled(jobs)
+
+    expect(maxInFlight).toBeLessThanOrEqual(3)
+    expect(started).not.toContain(10)
+    expect(results[10]?.status).toBe('rejected')
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(13)
+  })
+
+  it('retries once on transient 429/offline errors, skips non-retryable errors, and respects concurrency', async () => {
+    const queue = createThumbnailQueue(3)
+    const attempts = new Map<string, number>()
+    const snapshot: FileSnapshot = { bytes: new Blob([new Uint8Array([1])]), revision: null }
+
+    const loader = async (path: StoragePath): Promise<FileSnapshot> => {
+      const count = (attempts.get(path) ?? 0) + 1
+      attempts.set(path, count)
+      if (path.endsWith('rate-limited.png') && count === 1) {
+        throw new StorageError('io', 'WebDAV returned HTTP 429.', path)
+      }
+      if (path.endsWith('offline.png') && count === 1) {
+        throw new StorageError('offline', 'WebDAV is temporarily unavailable.', path)
+      }
+      if (path.endsWith('missing.png')) {
+        throw new StorageError('not-found', 'Missing.', path)
+      }
+      if (path.endsWith('always-fail.png')) {
+        throw new StorageError('io', 'WebDAV returned HTTP 500.', path)
+      }
+      return snapshot
+    }
+
+    const controller = new AbortController()
+    const ok429 = await loadThumbnailWithRetry(queue, loader, storagePath('a/rate-limited.png'), controller.signal, 5)
+    expect(ok429).toBe(snapshot)
+    expect(attempts.get(storagePath('a/rate-limited.png'))).toBe(2)
+
+    const okOffline = await loadThumbnailWithRetry(queue, loader, storagePath('a/offline.png'), controller.signal, 5)
+    expect(okOffline).toBe(snapshot)
+    expect(attempts.get(storagePath('a/offline.png'))).toBe(2)
+
+    await expect(loadThumbnailWithRetry(queue, loader, storagePath('a/missing.png'), controller.signal, 5))
+      .rejects.toThrow('Missing.')
+    expect(attempts.get(storagePath('a/missing.png'))).toBe(1)
+
+    await expect(loadThumbnailWithRetry(queue, loader, storagePath('a/always-fail.png'), controller.signal, 5))
+      .rejects.toThrow('HTTP 500')
+    expect(attempts.get(storagePath('a/always-fail.png'))).toBe(2)
+
+    expect(isRetryableThumbnailError(new StorageError('unauthorized', 'Denied'))).toBe(false)
+    expect(isRetryableThumbnailError(new StorageError('offline', 'Down'))).toBe(true)
+    expect(isRetryableThumbnailError(new StorageError('io', 'HTTP 429'))).toBe(true)
   })
 })
