@@ -832,3 +832,58 @@ test('browses monthly attachments in the Media tab and jumps to the note from Li
   await expect(lightbox).toBeHidden()
   await expect(source).toContainText('Today with photo.')
 })
+
+test('saves a custom Progress template, expands it on an empty day, persists checkbox edits, and resets to default', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+
+  // Save a custom Progress template in Settings -> General.
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  await settings.getByRole('radio', { name: 'Progress', exact: true }).check()
+  const templateBox = settings.getByRole('textbox', { name: 'Progress daily template' })
+  await expect(templateBox).toBeVisible()
+  await templateBox.fill('# Focus {{date}} ({{weekday}})\nStarted {{time}}\n\n- [ ] Morning check\n- [ ] Ship release\n')
+  await settings.getByRole('button', { name: 'Save template' }).click()
+  await expect(settings.getByText('Progress template saved.')).toBeVisible()
+  await settings.getByRole('button', { name: 'Close' }).click()
+
+  // Switch to Progress Notes on an empty day (2026-12-04).
+  await page.getByRole('button', { name: 'Progress Notes', exact: true }).click()
+  await expect(source).toContainText('# Focus 2026-12-04 (Jumat)')
+  await expect(source).toContainText('Started 23:02 WIB')
+  // Lazy-creation rule: status remains "New note" until edited.
+  await expect(page.getByText('New note', { exact: true })).toBeVisible()
+
+  const checkboxes = source.getByRole('checkbox', { name: 'Toggle task' })
+  await expect(checkboxes).toHaveCount(2)
+  await checkboxes.nth(0).click()
+  await expect(checkboxes.nth(0)).toBeChecked()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Reload and confirm the edited note persisted cleanly.
+  await page.reload()
+  await page.getByRole('button', { name: 'Progress Notes', exact: true }).click()
+  await expect(source).toContainText('Focus 2026-12-04 (Jumat)')
+  await expect(source.getByRole('checkbox', { name: 'Toggle task' }).nth(0)).toBeChecked()
+  await expect(source.getByRole('checkbox', { name: 'Toggle task' }).nth(1)).not.toBeChecked()
+
+  // Next empty day (2026-12-05) gets the custom template.
+  await page.getByRole('button', { name: 'Next day' }).click()
+  await expect(source).toContainText('Focus 2026-12-05 (Sabtu)')
+  await expect(page.getByText('New note', { exact: true })).toBeVisible()
+
+  // Reset the Progress template to default; the untouched empty day reverts immediately.
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await settings.getByRole('radio', { name: 'Progress', exact: true }).check()
+  await settings.getByRole('button', { name: 'Reset to default' }).click()
+  await expect(settings.getByText('Progress template reset to default.')).toBeVisible()
+  await settings.getByRole('button', { name: 'Close' }).click()
+  await expect(source).toContainText('Progress 2026-12-05 (Sabtu)')
+  await expect(source).not.toContainText('Morning check')
+
+  // The already saved note on 2026-12-04 remains untouched.
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await expect(source).toContainText('Focus 2026-12-04 (Jumat)')
+  await expect(source.getByRole('checkbox', { name: 'Toggle task' }).nth(0)).toBeChecked()
+})

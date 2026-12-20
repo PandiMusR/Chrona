@@ -11,7 +11,8 @@ import type { LocalProvider, RestorePlan } from '../storage/local'
 import { ZipBackup } from '../storage/backup'
 import { messageFor } from '../storage/provider'
 import { dateAt, validZone } from '../workspace/dates'
-import type { Preferences } from '../workspace/dates'
+import type { Preferences, Workspace } from '../workspace/dates'
+import type { WorkspaceFiles } from '../workspace/workspace'
 import { downloadBlob } from './download'
 import { StorageSettings } from './StorageSettings'
 import type { WebDAVConnection } from './StorageSettings'
@@ -33,6 +34,8 @@ interface Props {
   onTheme(theme: Theme): void
   online: boolean
   local: LocalProvider
+  files: WorkspaceFiles
+  onTemplateChange(): void
   connection?: WebDAVConnection
   initialMode?: StorageMode
   drivePreferences?: DrivePreferences
@@ -49,13 +52,17 @@ interface Props {
   requestInstall?: () => void
 }
 
-export default function Settings({ onClose, preferences, onPreferences, theme, onTheme, online, local,
-  connection, initialMode, drivePreferences, driveStatus, onDriveSignIn, onDriveSignOut,
+export default function Settings({ onClose, preferences, onPreferences, theme, onTheme, online, local, files,
+  onTemplateChange, connection, initialMode, drivePreferences, driveStatus, onDriveSignIn, onDriveSignOut,
   onConnect, onForget, onRestore, requestInstall, onChronaSignOut, accountWebDAV, onUseSavedWebDAV,
   onClearSavedWebDAV }: Props) {
   const [tab, setTab] = useState<SettingsTab>(() => (initialMode ? 'storage' : 'general'))
   const [locale, setLocale] = useState(preferences.locale)
   const [timeZone, setTimeZone] = useState(preferences.timeZone)
+  const [templateWorkspace, setTemplateWorkspace] = useState<Workspace>('Diary')
+  const [templateText, setTemplateText] = useState('')
+  const [templateSaved, setTemplateSaved] = useState(false)
+  const [templateLoading, setTemplateLoading] = useState(true)
   const [persistence, setPersistence] = useState<Persistence>('unknown')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -78,6 +85,28 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
     }).catch(() => { if (!cancelled) setPersistence('unavailable') })
     return () => { cancelled = true }
   }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setTemplateLoading(true)
+    void files.readTemplate(templateWorkspace, controller.signal)
+      .then((content) => {
+        if (controller.signal.aborted) return
+        setTemplateText(content ?? '')
+        setTemplateSaved(content !== null && content.trim().length > 0)
+      })
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted) {
+          setTemplateText('')
+          setTemplateSaved(false)
+          setError(messageFor(failure))
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTemplateLoading(false)
+      })
+    return () => controller.abort()
+  }, [files, templateWorkspace])
 
   async function handle(action: () => Promise<void>) {
     setBusy(true)
@@ -176,6 +205,62 @@ export default function Settings({ onClose, preferences, onPreferences, theme, o
             <button className="button" disabled={busy}>Save preferences</button>
           </div>
         </form>
+      </section>
+      <section className="settings-section">
+        <h3>Daily templates</h3>
+        <div className="settings-form">
+          <div className="setting-row" role="radiogroup" aria-labelledby={`${baseId}-template-workspace-label`}>
+            <span id={`${baseId}-template-workspace-label`} className="setting-label">Workspace</span>
+            <div className="theme-choices">
+              {(['Diary', 'Progress'] as const).map((item) => <label key={item} className="theme-option">
+                <input type="radio" name="template-workspace" value={item}
+                  checked={templateWorkspace === item}
+                  onChange={() => {
+                    setTemplateWorkspace(item)
+                    if (!busy) { setNotice(''); setError('') }
+                  }} />
+                <span>{item}</span>
+              </label>)}
+            </div>
+          </div>
+          <label className="template-field">
+            <span className="setting-label">Template Markdown</span>
+            <textarea
+              className="template-textarea"
+              rows={6}
+              value={templateText}
+              disabled={busy || templateLoading}
+              aria-label={`${templateWorkspace} daily template`}
+              placeholder={`# ${templateWorkspace} {{date}} ({{weekday}})\n\n{{time}}\n`}
+              onChange={(event) => setTemplateText(event.target.value)}
+            />
+          </label>
+          <p className="settings-hint">
+            Variables: <code>{'{{date}}'}</code>, <code>{'{{weekday}}'}</code>, <code>{'{{time}}'}</code> · Saved to{' '}
+            <code>{`_templates/${templateWorkspace.toLowerCase()}.md`}</code>.
+          </p>
+          <div className="button-row">
+            <button type="button" className="button" disabled={busy || templateLoading}
+              onClick={() => void handle(async () => {
+                await files.saveTemplate(templateWorkspace, templateText)
+                const saved = templateText.trim().length > 0
+                setTemplateSaved(saved)
+                if (!saved) setTemplateText('')
+                onTemplateChange()
+                setNotice(saved
+                  ? `${templateWorkspace} template saved.`
+                  : `${templateWorkspace} template reset to default.`)
+              })}>Save template</button>
+            <button type="button" className="button button-quiet" disabled={busy || templateLoading || !templateSaved}
+              onClick={() => void handle(async () => {
+                await files.resetTemplate(templateWorkspace)
+                setTemplateText('')
+                setTemplateSaved(false)
+                onTemplateChange()
+                setNotice(`${templateWorkspace} template reset to default.`)
+              })}>Reset to default</button>
+          </div>
+        </div>
       </section>
     </div>
 

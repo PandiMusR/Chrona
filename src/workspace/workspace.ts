@@ -1,7 +1,7 @@
 import { fileName, messageFor, parentPath, StorageError, storagePath } from '../storage/provider'
 import type { FileWrite, Revision, StorageEntry, StoragePath, StorageProvider, WriteCondition } from '../storage/provider'
 import { isImageAttachment, parseAttachmentDate } from './attachments'
-import { isDate, monthPath, noteTemplate, offsetMonth, timeAt } from './dates'
+import { expandTemplate, isDate, monthPath, noteTemplate, offsetMonth, templatePath, timeAt } from './dates'
 import type { Preferences, Workspace } from './dates'
 import { extractTags, hasAttachment, insertAttachment, normalizeTag, unlinkAttachment } from './markdown'
 import { extractSearchSnippet, extractTagSnippet, mapWithConcurrency } from './search'
@@ -326,6 +326,61 @@ export class WorkspaceFiles {
     return undefined
   }
 
+  async readTemplate(workspace: Workspace, signal?: AbortSignal): Promise<string | null> {
+    const path = templatePath(workspace)
+    try {
+      const file = await this.provider.read(path, signal)
+      return await file.bytes.text()
+    } catch (error) {
+      if (error instanceof StorageError && error.code === 'not-found') return null
+      throw error
+    }
+  }
+
+  async resolveDailyTemplate(workspace: Workspace, date: string, preferences: Preferences,
+    now = new Date(), signal?: AbortSignal): Promise<string> {
+    const custom = await this.readTemplate(workspace, signal)
+    if (custom === null || !custom.trim()) return noteTemplate(workspace, date, preferences.locale)
+    return expandTemplate(custom, date, preferences, now)
+  }
+
+  async saveTemplate(workspace: Workspace, source: string, signal?: AbortSignal): Promise<void> {
+    if (!source.trim()) {
+      await this.resetTemplate(workspace, signal)
+      return
+    }
+    const path = templatePath(workspace)
+    let condition: WriteCondition = { kind: 'create' }
+    try {
+      const current = await this.provider.read(path, signal)
+      if (!current.revision) {
+        throw new StorageError('unsupported-condition', 'This template file has no safe write revision.', path)
+      }
+      condition = { kind: 'replace', expected: current.revision }
+    } catch (error) {
+      if (!(error instanceof StorageError) || error.code !== 'not-found') throw error
+    }
+    await this.provider.write({
+      path,
+      condition,
+      bytes: new Blob([source], { type: 'text/markdown;charset=utf-8' }),
+    }, signal)
+  }
+
+  async resetTemplate(workspace: Workspace, signal?: AbortSignal): Promise<void> {
+    const path = templatePath(workspace)
+    try {
+      const current = await this.provider.read(path, signal)
+      if (!current.revision) {
+        throw new StorageError('unsupported-condition', 'This template file has no safe delete revision.', path)
+      }
+      await this.provider.delete(path, { kind: 'delete', expected: current.revision }, signal)
+    } catch (error) {
+      if (error instanceof StorageError && error.code === 'not-found') return
+      throw error
+    }
+  }
+
   async readNote(path: StoragePath, template = '', signal?: AbortSignal): Promise<Note> {
     try {
       const file = await this.provider.read(path, signal)
@@ -351,7 +406,10 @@ export class WorkspaceFiles {
     const path = selected && paths.includes(selected) ? selected :
       paths.find((candidate) => fileName(candidate) === date + '.md') ??
       storagePath(preferredPath + '/' + date + '.md')
-    return { note: await this.readNote(path, noteTemplate(workspace, date, preferences.locale), signal), paths }
+    const note = await this.readNote(path, '', signal)
+    if (note.exists) return { note, paths }
+    const template = await this.resolveDailyTemplate(workspace, date, preferences, new Date(), signal)
+    return { note: { ...note, source: template }, paths }
   }
 
   async save(note: Note, source: string): Promise<Note> {

@@ -640,12 +640,26 @@ button:disabled { cursor: default; opacity: .48; }
   max-width: 100%;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.dialog-settings :is(input:not([type="checkbox"]):not([type="radio"]), select):focus-visible,
-.settings-form :is(input:not([type="checkbox"]):not([type="radio"]), select):focus-visible {
+.dialog-settings :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible,
+.settings-form :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
   outline: none;
   border-color: var(--muted);
   box-shadow: 0 0 0 1px var(--muted);
 }
+.template-field { display: grid; gap: 6px; }
+.template-textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--dialog-bg);
+  color: var(--ink);
+  font: 400 .875rem/1.55 var(--mono);
+  resize: vertical;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.template-textarea::placeholder { color: var(--muted); opacity: .75; }
 .dialog-settings :is(button, summary, input[type="checkbox"]):focus-visible {
   outline: 1px solid var(--muted);
   outline-offset: 2px;

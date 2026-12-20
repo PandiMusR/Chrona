@@ -9,7 +9,12 @@ const sizeLimit = 2 * 1024 ** 3
 function validateEntry(name: string, directory: boolean) {
   const path = storagePath(directory && name.endsWith('/') ? name.slice(0, -1) : name)
   const [root, year, month, item, file, ...rest] = path.split('/')
-  if (root !== 'Diary' && root !== 'Progress') throw new Error('The ZIP must start with Diary or Progress folders.')
+  if (root === '_templates') {
+    if (directory && !year) return path
+    if (!directory && !month && (year === 'diary.md' || year === 'progress.md')) return path
+    throw new Error('Unexpected file or folder: ' + path)
+  }
+  if (root !== 'Diary' && root !== 'Progress') throw new Error('The ZIP must start with Diary, Progress, or _templates folders.')
   if (directory && !year) return path
   if (!year || !/^[1-9]\d{3}$/u.test(year)) throw new Error('Invalid year folder: ' + path)
   if (directory && !month) return path

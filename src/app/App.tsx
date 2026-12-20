@@ -336,9 +336,10 @@ export function App() {
       .then(({ note, paths }) => {
         if (controller.signal.aborted) return
         const previous = sessions.current.get(note.path)
+        const sessionTemplate = note.exists ? noteTemplate(selection.workspace, selection.date, preferences.locale) : note.source
         const session = previous?.unsaved || previous?.snapshot().status === 'conflict'
           ? previous
-          : new NoteSession(note, files, noteTemplate(selection.workspace, selection.date, preferences.locale))
+          : new NoteSession(note, files, sessionTemplate)
         sessions.current.set(note.path, session)
         setOpen({ selection, paths, session })
       }).catch((error: unknown) => {
@@ -412,7 +413,7 @@ export function App() {
     for (const [path, session] of sessions.current) {
       const snapshot = session.snapshot()
       const match = /^(\d{4}-\d{2}-\d{2})/u.exec(fileName(path))
-      if (match?.[1] && (snapshot.note.exists || snapshot.draft !== noteTemplate(selection.workspace, match[1], preferences.locale))) {
+      if (match?.[1] && (snapshot.note.exists || snapshot.draft !== snapshot.note.source)) {
         drafts.set(path, { date: match[1], source: snapshot.draft })
       }
     }
@@ -630,7 +631,15 @@ export function App() {
     </main>
     {settings && <Suspense fallback={<p className="note-notice" role="status">Opening settings…</p>}>
       <Settings onClose={() => setSettings(false)} preferences={preferences} onPreferences={changePreferences}
-        theme={theme} onTheme={changeTheme} online={pwa.online} local={local}
+        theme={theme} onTheme={changeTheme} online={pwa.online} local={local} files={files}
+        onTemplateChange={() => {
+          for (const [path, session] of sessions.current) {
+            if (!session.snapshot().note.exists && !session.unsaved) sessions.current.delete(path)
+          }
+          if (active && !active.session.snapshot().note.exists && !active.session.unsaved) {
+            setRefresh((count) => count + 1)
+          }
+        }}
         connection={connection} onConnect={changeStorage} onForget={forgetConnection}
         accountWebDAV={accountWebDAV} onUseSavedWebDAV={useSavedWebDAV} onClearSavedWebDAV={clearSavedWebDAV}
         initialMode={initialMode} drivePreferences={drive?.preferences} driveStatus={driveStatus}

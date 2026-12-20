@@ -86,6 +86,21 @@ export function noteTemplate(workspace: Workspace, date: string, locale: Locale)
   return '# ' + workspace + ' ' + date + ' (' + weekday + ')\n\n'
 }
 
+export function templatePath(workspace: Workspace) {
+  return storagePath(workspace === 'Diary' ? '_templates/diary.md' : '_templates/progress.md')
+}
+
+export function expandTemplate(template: string, date: string, preferences: Preferences, now = new Date()) {
+  const weekday = new Intl.DateTimeFormat(preferences.locale, { weekday: 'long', timeZone: 'UTC' }).format(dateObject(date))
+  const { hhmm, zone } = timeAt(preferences.timeZone, now)
+  const time = hhmm + ' ' + zone
+  return template.replace(/\{\{(date|weekday|time)\}\}/gu, (_, key: string) => {
+    if (key === 'date') return date
+    if (key === 'weekday') return weekday
+    return time
+  })
+}
+
 export function validZone(timeZone: string) {
   try {
     new Intl.DateTimeFormat('en', { timeZone })
