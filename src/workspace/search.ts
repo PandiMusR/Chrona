@@ -24,6 +24,23 @@ export function buildSearchPattern(query: string): RegExp | null {
 export function extractSearchSnippet(source: string, query: string): SearchSnippet | null {
   const pattern = buildSearchPattern(query)
   if (!pattern) return null
+  return extractSnippetForPattern(source, pattern)
+}
+
+export function extractTagSnippet(source: string, tag: string): SearchSnippet {
+  const normalized = tag.trim().replace(/^#/u, '').toLowerCase()
+  const pattern = new RegExp(`(?<=^|\\s)#${escapeRegExp(normalized)}\\b`, 'iu')
+  const matched = normalized ? extractSnippetForPattern(source, pattern) : null
+  if (matched) return matched
+  const plain = normalizeEdges(source.slice(0, 116), true, source.length <= 116)
+  return {
+    before: '',
+    match: '',
+    after: plain + (source.length > 116 ? '…' : ''),
+  }
+}
+
+function extractSnippetForPattern(source: string, pattern: RegExp): SearchSnippet | null {
   const found = pattern.exec(source)
   if (!found || found.index === undefined) return null
 

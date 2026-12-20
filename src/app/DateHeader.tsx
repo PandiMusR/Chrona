@@ -1,8 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { messageFor } from '../storage/provider'
+import type { FileSnapshot, StoragePath } from '../storage/provider'
 import { dateObject, monthDays, offsetDate, offsetMonth } from '../workspace/dates'
 import type { Locale, Workspace } from '../workspace/dates'
+import type { MediaEntry } from '../workspace/workspace'
 import { Icon } from './icons'
+import { MediaGallery } from './MediaGallery'
 
 function formatFullDate(date: string, locale: Locale) {
   return new Intl.DateTimeFormat(locale, {
@@ -17,27 +20,47 @@ function formatEntryDate(date: string, locale: Locale) {
   return `${dayMonth} · ${weekday}`
 }
 
-export function DateHeader({ date, today, locale, workspace, loadMonthDates, cacheVersion = 0, onDate, onToday }: {
+export function DateHeader({
+  date,
+  today,
+  locale,
+  workspace,
+  loadMonthDates,
+  loadMonthAttachments,
+  loadAttachment,
+  cacheVersion = 0,
+  onDate,
+  onToday,
+  onOpenMedia,
+}: {
   date: string
   today: string
   locale: Locale
   workspace: Workspace
   loadMonthDates(month: string, signal: AbortSignal): Promise<ReadonlySet<string>>
+  loadMonthAttachments(month: string, signal: AbortSignal): Promise<readonly MediaEntry[]>
+  loadAttachment(path: StoragePath, signal: AbortSignal): Promise<FileSnapshot>
   cacheVersion?: number
   onDate(date: string): void
   onToday(): void
+  onOpenMedia(entry: MediaEntry): void
 }) {
   const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<'calendar' | 'entries'>('calendar')
+  const [tab, setTab] = useState<'calendar' | 'entries' | 'media'>('calendar')
   const [viewMonth, setViewMonth] = useState(() => date.slice(0, 7))
   const [monthDates, setMonthDates] = useState<ReadonlySet<string>>(() => new Set())
+  const [mediaEntries, setMediaEntries] = useState<readonly MediaEntry[]>([])
   const [loading, setLoading] = useState(false)
+  const [mediaLoading, setMediaLoading] = useState(false)
   const [error, setError] = useState('')
+  const [mediaError, setMediaError] = useState('')
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const mediaPanelRef = useRef<HTMLDivElement>(null)
   const popoverId = useId()
   const calendarTabId = useId()
   const entriesTabId = useId()
+  const mediaTabId = useId()
 
   const label = formatFullDate(date, locale)
   const previous = offsetDate(date, -1)
@@ -80,7 +103,7 @@ export function DateHeader({ date, today, locale, workspace, loadMonthDates, cac
   }, [open])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || tab === 'media') return
     const controller = new AbortController()
     setLoading(true)
     setError('')
@@ -98,7 +121,29 @@ export function DateHeader({ date, today, locale, workspace, loadMonthDates, cac
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [open, viewMonth, workspace, loadMonthDates, cacheVersion])
+  }, [open, tab, viewMonth, workspace, loadMonthDates, cacheVersion])
+
+  useEffect(() => {
+    if (!open || tab !== 'media') return
+    const controller = new AbortController()
+    setMediaLoading(true)
+    setMediaError('')
+    setMediaEntries([])
+    void loadMonthAttachments(viewMonth, controller.signal)
+      .then((entries) => {
+        if (!controller.signal.aborted) setMediaEntries(entries)
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setMediaEntries([])
+          setMediaError(messageFor(cause))
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMediaLoading(false)
+      })
+    return () => controller.abort()
+  }, [open, tab, viewMonth, workspace, loadMonthAttachments, cacheVersion])
 
   function selectDate(nextDate: string) {
     setOpen(false)
@@ -129,6 +174,8 @@ export function DateHeader({ date, today, locale, workspace, loadMonthDates, cac
                 onClick={() => setTab('calendar')}>Calendar</button>
               <button type="button" id={entriesTabId} role="tab" aria-selected={tab === 'entries'}
                 onClick={() => setTab('entries')}>Entries</button>
+              <button type="button" id={mediaTabId} role="tab" aria-selected={tab === 'media'}
+                onClick={() => setTab('media')}>Media</button>
             </div>
             <div className="date-month-bar">
               <button type="button" className="icon-button date-month-step" aria-label="Previous month"
@@ -172,7 +219,7 @@ export function DateHeader({ date, today, locale, workspace, loadMonthDates, cac
                   </button>
                 })}
               </div>
-            </div> : <div className="date-entries-panel" role="tabpanel" aria-labelledby={entriesTabId}>
+            </div> : tab === 'entries' ? <div className="date-entries-panel" role="tabpanel" aria-labelledby={entriesTabId}>
               {error ? <p className="date-entries-empty status-error" role="alert">{error}</p> :
                 loading && entryDates.length === 0 ? <p className="date-entries-empty" role="status">Checking entries…</p> :
                 entryDates.length === 0 ? <p className="date-entries-empty">No entries in this month.</p> :
@@ -186,6 +233,20 @@ export function DateHeader({ date, today, locale, workspace, loadMonthDates, cac
                     </button>
                   </li>)}
                 </ul>}
+            </div> : <div ref={mediaPanelRef} className="date-media-panel" role="tabpanel" aria-labelledby={mediaTabId}>
+              <MediaGallery
+                key={`${workspace}:${viewMonth}`}
+                entries={mediaEntries}
+                loading={mediaLoading}
+                error={mediaError}
+                locale={locale}
+                panelRef={mediaPanelRef}
+                loadAttachment={loadAttachment}
+                onSelect={(entry) => {
+                  setOpen(false)
+                  onOpenMedia(entry)
+                }}
+              />
             </div>}
           </div>
         </div>}

@@ -1,4 +1,4 @@
-import type { Definition, ListItem, Nodes, Root } from 'mdast'
+import type { Definition, ListItem, Nodes, Parent, PhrasingContent, Root } from 'mdast'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -194,5 +194,125 @@ export function appendUnfinishedTasks(currentSource: string, priorSource: string
   return {
     source: after ? prefix + newline + after : prefix,
     added,
+  }
+}
+
+const inlineTagPattern = /(^|\s)#([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/gu
+const cssHexPattern = /^(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu
+const validTagPattern = /^[a-z0-9][a-z0-9_-]{0,31}$/u
+const skippedTagContainers = new Set([
+  'code',
+  'inlineCode',
+  'html',
+  'link',
+  'linkReference',
+  'definition',
+  'image',
+  'imageReference',
+])
+
+export interface TagMatch {
+  readonly start: number
+  readonly end: number
+  readonly raw: string
+  readonly tag: string
+}
+
+export function normalizeTag(raw: string): string | null {
+  const lower = raw.trim().replace(/^#/u, '').toLowerCase()
+  return validTagPattern.test(lower) ? lower : null
+}
+
+function isCssHexColor(tag: string): boolean {
+  if (!cssHexPattern.test(tag)) return false
+  if (tag.length === 6 || tag.length === 8) return true
+  return /^(.)\1+$/iu.test(tag) || (/\d/u.test(tag) && /[a-f]/iu.test(tag))
+}
+
+export function findTagMatches(text: string): TagMatch[] {
+  const matches: TagMatch[] = []
+  inlineTagPattern.lastIndex = 0
+  let found: RegExpExecArray | null
+  while ((found = inlineTagPattern.exec(text)) !== null) {
+    const prefix = found[1] ?? ''
+    const value = found[2] ?? ''
+    if (!value || isCssHexColor(value)) continue
+    const start = found.index + prefix.length
+    const raw = '#' + value
+    matches.push({ start, end: start + raw.length, raw, tag: value.toLowerCase() })
+  }
+  return matches
+}
+
+function filterTextMatches(value: string, precededByInline: boolean): TagMatch[] {
+  const matches = findTagMatches(value)
+  if (!precededByInline) return matches
+  return matches.filter((match) => match.start > 0)
+}
+
+function visitTagTextNodes(node: Nodes, onText: (text: string, precededByInline: boolean, parent: Parent, index: number) => void) {
+  if (skippedTagContainers.has(node.type)) return
+  if (!('children' in node)) return
+  const children = [...node.children]
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!
+    if (skippedTagContainers.has(child.type)) continue
+    if (child.type === 'text') {
+      const previous = children[index - 1]
+      const precededByInline = Boolean(previous && previous.type !== 'break')
+      onText(child.value, precededByInline, node as Parent, index)
+    } else if ('children' in child) {
+      visitTagTextNodes(child, onText)
+    }
+  }
+}
+
+export function extractTags(source: string): string[] {
+  const tree = parser.parse(source)
+  const found = new Set<string>()
+  visitTagTextNodes(tree, (text, precededByInline) => {
+    for (const match of filterTextMatches(text, precededByInline)) {
+      found.add(match.tag)
+    }
+  })
+  return [...found]
+}
+
+export function annotateTags() {
+  return (tree: Root) => {
+    const replacements: Array<{ parent: Parent; index: number; nodes: PhrasingContent[] }> = []
+    visitTagTextNodes(tree, (text, precededByInline, parent, index) => {
+      const matches = filterTextMatches(text, precededByInline)
+      if (matches.length === 0) return
+      const nodes: PhrasingContent[] = []
+      let cursor = 0
+      for (const match of matches) {
+        if (match.start > cursor) {
+          nodes.push({ type: 'text', value: text.slice(cursor, match.start) })
+        }
+        nodes.push({
+          type: 'inlineTag',
+          data: {
+            hName: 'button',
+            hProperties: {
+              type: 'button',
+              className: ['md-tag'],
+              'data-tag': match.tag,
+              'aria-label': `Filter notes by tag ${match.raw}`,
+            },
+          },
+          children: [{ type: 'text', value: match.raw }],
+        } as unknown as PhrasingContent)
+        cursor = match.end
+      }
+      if (cursor < text.length) {
+        nodes.push({ type: 'text', value: text.slice(cursor) })
+      }
+      replacements.push({ parent, index, nodes })
+    })
+    for (let i = replacements.length - 1; i >= 0; i -= 1) {
+      const item = replacements[i]!
+      item.parent.children.splice(item.index, 1, ...item.nodes)
+    }
   }
 }

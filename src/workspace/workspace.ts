@@ -1,9 +1,10 @@
 import { fileName, messageFor, parentPath, StorageError, storagePath } from '../storage/provider'
 import type { FileWrite, Revision, StorageEntry, StoragePath, StorageProvider, WriteCondition } from '../storage/provider'
+import { isImageAttachment, parseAttachmentDate } from './attachments'
 import { isDate, monthPath, noteTemplate, offsetMonth, timeAt } from './dates'
 import type { Preferences, Workspace } from './dates'
-import { hasAttachment, insertAttachment, unlinkAttachment } from './markdown'
-import { extractSearchSnippet, mapWithConcurrency } from './search'
+import { extractTags, hasAttachment, insertAttachment, normalizeTag, unlinkAttachment } from './markdown'
+import { extractSearchSnippet, extractTagSnippet, mapWithConcurrency } from './search'
 import type { SearchSnippet } from './search'
 
 export interface Note {
@@ -25,6 +26,19 @@ export interface NoteRef {
 
 export interface NoteSearchHit extends NoteRef {
   readonly snippet: SearchSnippet
+}
+
+export interface TagCount {
+  readonly tag: string
+  readonly count: number
+}
+
+export interface MediaEntry {
+  readonly path: StoragePath
+  readonly name: string
+  readonly size: number
+  readonly date: string | null
+  readonly isImage: boolean
 }
 
 const noteFilePattern = /^(\d{4}-\d{2}-\d{2})(?:_\d+\.conflict|\.conflict)?\.md$/u
@@ -156,9 +170,96 @@ export class WorkspaceFiles {
     return dates
   }
 
+  async listMonthAttachments(workspace: Workspace, month: string, signal?: AbortSignal): Promise<MediaEntry[]> {
+    if (!isDate(month + '-01')) return []
+    const folders = [...new Set([
+      storagePath(monthPath(workspace, month + '-01', 'id-ID') + '/attachments'),
+      storagePath(monthPath(workspace, month + '-01', 'en') + '/attachments'),
+    ])]
+    const listings = await Promise.all(folders.map((folder) => this.listFolder(folder, signal)))
+    signal?.throwIfAborted()
+    const byPath = new Map<StoragePath, MediaEntry>()
+    for (const listing of listings) {
+      for (const entry of listing) {
+        if (entry.kind !== 'file') continue
+        const name = fileName(entry.path)
+        byPath.set(entry.path, {
+          path: entry.path,
+          name,
+          size: entry.size,
+          date: parseAttachmentDate(name),
+          isImage: isImageAttachment(name),
+        })
+      }
+    }
+    return [...byPath.values()].sort((left, right) => {
+      if (left.date && right.date && left.date !== right.date) return right.date.localeCompare(left.date)
+      if (left.date && !right.date) return -1
+      if (!left.date && right.date) return 1
+      return right.name.localeCompare(left.name)
+    })
+  }
+
+  private async scopedNoteRefs(
+    workspace: Workspace,
+    scope: 'month' | 'all',
+    month: string,
+    drafts?: ReadonlyMap<StoragePath, { date: string; source: string }>,
+    concurrency = 4,
+    signal?: AbortSignal,
+  ): Promise<NoteRef[]> {
+    const listed = scope === 'month'
+      ? await this.listMonthNotePaths(workspace, month, signal)
+      : await this.listAllNotePaths(workspace, signal, concurrency)
+    signal?.throwIfAborted()
+
+    const byPath = new Map<StoragePath, NoteRef>(listed.map((ref) => [ref.path, ref]))
+    if (drafts) {
+      for (const [path, draft] of drafts) {
+        if (!path.startsWith(workspace + '/')) continue
+        if (scope === 'month' && !draft.date.startsWith(month + '-')) continue
+        if (!byPath.has(path)) byPath.set(path, { date: draft.date, path })
+      }
+    }
+    return sortNoteRefs([...byPath.values()])
+  }
+
+  async discoverTags(options: {
+    workspace: Workspace
+    scope: 'month' | 'all'
+    month: string
+    drafts?: ReadonlyMap<StoragePath, { date: string; source: string }>
+    concurrency?: number
+    signal?: AbortSignal
+  }): Promise<TagCount[]> {
+    const limit = options.concurrency ?? 4
+    const targets = await this.scopedNoteRefs(options.workspace, options.scope, options.month, options.drafts, limit, options.signal)
+    const counts = new Map<string, number>()
+    await mapWithConcurrency(targets, limit, options.signal, async (target) => {
+      options.signal?.throwIfAborted()
+      const draft = options.drafts?.get(target.path)
+      let source: string
+      if (draft) {
+        source = draft.source
+      } else {
+        const note = await this.readNote(target.path, '', options.signal)
+        if (!note.exists) return
+        source = note.source
+      }
+      options.signal?.throwIfAborted()
+      for (const tag of extractTags(source)) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    })
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((left, right) => right.count - left.count || left.tag.localeCompare(right.tag))
+  }
+
   async searchNotes(options: {
     workspace: Workspace
     query: string
+    tag?: string
     scope: 'month' | 'all'
     month: string
     drafts?: ReadonlyMap<StoragePath, { date: string; source: string }>
@@ -166,23 +267,12 @@ export class WorkspaceFiles {
     signal?: AbortSignal
     onProgress?(hits: readonly NoteSearchHit[]): void
   }): Promise<NoteSearchHit[]> {
-    if (!options.query.trim()) return []
+    const trimmedQuery = options.query.trim()
+    const normalizedTag = options.tag ? normalizeTag(options.tag) : null
+    if (options.tag && !normalizedTag) return []
+    if (!trimmedQuery && !normalizedTag) return []
     const limit = options.concurrency ?? 4
-    const listed = options.scope === 'month'
-      ? await this.listMonthNotePaths(options.workspace, options.month, options.signal)
-      : await this.listAllNotePaths(options.workspace, options.signal, limit)
-    options.signal?.throwIfAborted()
-
-    const byPath = new Map<StoragePath, NoteRef>(listed.map((ref) => [ref.path, ref]))
-    if (options.drafts) {
-      for (const [path, draft] of options.drafts) {
-        if (!path.startsWith(options.workspace + '/')) continue
-        if (options.scope === 'month' && !draft.date.startsWith(options.month + '-')) continue
-        if (!byPath.has(path)) byPath.set(path, { date: draft.date, path })
-      }
-    }
-
-    const targets = sortNoteRefs([...byPath.values()])
+    const targets = await this.scopedNoteRefs(options.workspace, options.scope, options.month, options.drafts, limit, options.signal)
     const hits: NoteSearchHit[] = []
     await mapWithConcurrency(targets, limit, options.signal, async (target) => {
       options.signal?.throwIfAborted()
@@ -196,7 +286,10 @@ export class WorkspaceFiles {
         source = note.source
       }
       options.signal?.throwIfAborted()
-      const snippet = extractSearchSnippet(source, options.query)
+      if (normalizedTag && !extractTags(source).includes(normalizedTag)) return
+      const snippet = trimmedQuery
+        ? extractSearchSnippet(source, trimmedQuery)
+        : extractTagSnippet(source, normalizedTag!)
       if (!snippet) return
       hits.push({ ...target, snippet })
       options.onProgress?.(sortNoteRefs(hits))

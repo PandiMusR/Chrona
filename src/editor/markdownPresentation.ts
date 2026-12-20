@@ -7,7 +7,7 @@ import { tags } from '@lezer/highlight'
 import type { SyntaxNode } from '@lezer/common'
 import { fileName } from '../storage/provider'
 import type { StoragePath } from '../storage/provider'
-import { attachmentPath } from '../workspace/markdown'
+import { attachmentPath, findTagMatches, normalizeTag } from '../workspace/markdown'
 
 export const immediateEdit = Annotation.define<boolean>()
 
@@ -18,6 +18,23 @@ export const attachmentNotePath = Facet.define<StoragePath | undefined, StorageP
 export const attachmentHandlerFacet = Facet.define<((path: StoragePath) => void) | undefined, ((path: StoragePath) => void) | undefined>({
   combine: (values) => values.at(-1),
 })
+
+export const tagHandlerFacet = Facet.define<((tag: string) => void) | undefined, ((tag: string) => void) | undefined>({
+  combine: (values) => values.at(-1),
+})
+
+const excludedTagNodeNames = new Set([
+  'FencedCode',
+  'CodeBlock',
+  'InlineCode',
+  'HTMLBlock',
+  'HTMLTag',
+  'URL',
+  'Link',
+  'Image',
+  'Autolink',
+  'HeaderMark',
+])
 
 const headingLines = [1, 2, 3, 4, 5, 6].map((level) =>
   Decoration.line({ class: `cm-md-heading cm-md-heading-${level}` }))
@@ -167,6 +184,7 @@ function isNestedAttachmentLink(node: SyntaxNode, state: EditorState, notePath: 
 export function buildMarkdownDecorations(state: EditorState, visibleRanges: readonly { from: number; to: number }[]) {
   const marks: Range<Decoration>[] = []
   const replaces: Range<Decoration>[] = []
+  const excludedTagRanges: Array<{ from: number; to: number }> = []
   const tree = syntaxTree(state)
   const { doc } = state
   const notePath = state.facet(attachmentNotePath)
@@ -183,6 +201,10 @@ export function buildMarkdownDecorations(state: EditorState, visibleRanges: read
       from,
       to,
       enter(node) {
+        if (excludedTagNodeNames.has(node.name) && node.from < node.to) {
+          excludedTagRanges.push({ from: node.from, to: node.to })
+        }
+
         if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
           const first = doc.lineAt(Math.max(from, node.from)).number
           const last = doc.lineAt(Math.min(to, Math.max(node.from, node.to - 1))).number
@@ -322,6 +344,26 @@ export function buildMarkdownDecorations(state: EditorState, visibleRanges: read
     })
   }
 
+  const seenLines = new Set<number>()
+  for (const { from, to } of visibleRanges) {
+    const firstLine = doc.lineAt(from).number
+    const lastLine = doc.lineAt(to).number
+    for (let lineNo = firstLine; lineNo <= lastLine; lineNo += 1) {
+      if (seenLines.has(lineNo)) continue
+      seenLines.add(lineNo)
+      const line = doc.line(lineNo)
+      for (const match of findTagMatches(line.text)) {
+        const start = line.from + match.start
+        const end = line.from + match.end
+        if (excludedTagRanges.some((range) => start < range.to && end > range.from)) continue
+        marks.push(Decoration.mark({
+          class: 'cm-md-tag',
+          attributes: { 'data-tag': match.tag, title: 'Ctrl/Cmd+click to filter by #' + match.tag },
+        }).range(start, end))
+      }
+    }
+  }
+
   replaces.sort((a, b) => a.from - b.from || a.to - b.to)
   let lastReplaceTo = -1
   for (const item of replaces) {
@@ -389,9 +431,31 @@ const attachmentLinkEvents = EditorView.domEventHandlers({
   },
 })
 
+const tagEvents = EditorView.domEventHandlers({
+  mousedown(event) {
+    if (event.button !== 0 || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) return false
+    const target = event.target instanceof Element ? event.target.closest('.cm-md-tag') : null
+    if (!target) return false
+    event.preventDefault()
+    return true
+  },
+  click(event, view) {
+    if (event.button !== 0 || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) return false
+    const target = event.target instanceof Element ? event.target.closest('.cm-md-tag') : null
+    if (!target) return false
+    const tag = normalizeTag(target.getAttribute('data-tag') ?? '')
+    const open = view.state.facet(tagHandlerFacet)
+    if (!tag || !open) return false
+    event.preventDefault()
+    open(tag)
+    return true
+  },
+})
+
 export const markdownPresentation = [
   markdownMarkup,
   attachmentLinkEvents,
+  tagEvents,
   syntaxHighlighting(HighlightStyle.define([
     { tag: tags.heading, color: 'inherit' },
     { tag: tags.strong, fontWeight: '650' },

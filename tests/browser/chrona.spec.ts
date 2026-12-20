@@ -675,3 +675,160 @@ test('silently auto-refreshes a clean note on focus and allows continued editing
   await expect(page.getByRole('button', { name: 'Reload Saved' })).toHaveCount(0)
   await expect(other.getByText('Reload Saved')).toHaveCount(0)
 })
+
+test('styles #tags quietly, filters via Ctrl+K chips, and opens Search when clicking a tag in Read or Write mode', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+
+  // Note on 2026-12-04 with mixed-case tags, hex color, URL fragment, and code block.
+  await source.fill([
+    '# Diary 2026-12-04',
+    '',
+    'Morning espresso #Travel and #Focus',
+    'Paper color #faf9f6 and https://example.com#anchor',
+    'Inline `#ignored` code',
+    '',
+    '```md',
+    '#fenced',
+    '```',
+  ].join('\n'))
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Verify Write mode decorates only valid #tag tokens subtly.
+  await expect(source.locator('.cm-md-tag')).toHaveCount(2)
+  await expect(source.locator('.cm-md-tag').nth(0)).toHaveText('#Travel')
+  await expect(source.locator('.cm-md-tag').nth(1)).toHaveText('#Focus')
+
+  // Create another note in December (2026-12-02) with #travel and different text.
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await source.fill('# Diary 2026-12-02\n\nTrain tickets booked #travel')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Create a note in November (2026-11-28) with #travel and #autumn.
+  await page.getByRole('button', { name: /Journal date:/ }).click()
+  const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+  await popover.getByRole('button', { name: 'Previous month' }).click()
+  await popover.locator('button[data-date="2026-11-28"]').click()
+  await source.fill('# Diary 2026-11-28\n\nQuiet station #travel #autumn')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Return to today (2026-12-04).
+  await page.getByRole('button', { name: 'Today', exact: true }).click()
+  await expect(source).toContainText('Morning espresso')
+
+  // Ctrl+K surfaces tag chips for This month and combines with free-text search.
+  await page.keyboard.press('Control+k')
+  const searchDialog = page.getByRole('dialog', { name: 'Search Diary' })
+  const tagChips = searchDialog.locator('.search-tag')
+  await expect(tagChips).toHaveCount(2)
+  await expect(searchDialog.locator('.search-tag[data-tag="travel"]')).toContainText('#travel')
+  await expect(searchDialog.locator('.search-tag[data-tag="travel"]')).toContainText('2')
+  await expect(searchDialog.locator('.search-tag[data-tag="focus"]')).toContainText('#focus')
+
+  await searchDialog.locator('.search-tag[data-tag="travel"]').click()
+  await expect(searchDialog.locator('.search-tag[data-tag="travel"]')).toHaveAttribute('aria-pressed', 'true')
+  const options = searchDialog.getByRole('option')
+  await expect(options).toHaveCount(2)
+  await expect(options.nth(0)).toHaveAttribute('data-date', '2026-12-04')
+  await expect(options.nth(1)).toHaveAttribute('data-date', '2026-12-02')
+
+  // Combine selected tag with free-text query.
+  await searchDialog.getByRole('textbox', { name: 'Search notes' }).fill('train')
+  await expect(options).toHaveCount(1)
+  await expect(options.nth(0)).toHaveAttribute('data-date', '2026-12-02')
+
+  // Clear query and switch to All months to discover #autumn and see 3 #travel notes.
+  await searchDialog.getByRole('textbox', { name: 'Search notes' }).fill('')
+  await searchDialog.getByRole('button', { name: 'All months' }).click()
+  await expect(searchDialog.locator('.search-tag[data-tag="autumn"]')).toBeVisible()
+  await expect(options).toHaveCount(3)
+  await page.keyboard.press('Escape')
+  await expect(searchDialog).toBeHidden()
+
+  // Ctrl+clicking a #tag in Write mode opens Search pre-filtered to that tag.
+  await source.locator('.cm-md-tag[data-tag="focus"]').click({ modifiers: ['Control'] })
+  await expect(searchDialog).toBeVisible()
+  await expect(searchDialog.locator('.search-tag[data-tag="focus"]')).toHaveAttribute('aria-pressed', 'true')
+  await expect(options).toHaveCount(1)
+  await expect(options.nth(0)).toHaveAttribute('data-date', '2026-12-04')
+  await page.keyboard.press('Escape')
+
+  // Clicking a #tag in Read mode opens Search pre-filtered to that tag.
+  await page.getByRole('button', { name: 'Read', exact: true }).click()
+  const readTags = page.getByLabel('Read note').locator('.md-tag')
+  await expect(readTags).toHaveCount(2)
+  await readTags.nth(0).click()
+  await expect(searchDialog).toBeVisible()
+  await expect(searchDialog.locator('.search-tag[data-tag="travel"]')).toHaveAttribute('aria-pressed', 'true')
+  await expect(options).toHaveCount(2)
+})
+
+test('browses monthly attachments in the Media tab and jumps to the note from Lightbox', async ({ page }) => {
+  await openToday(page)
+  const source = editor(page)
+  await source.fill('# Diary 2026-12-04\n\nToday with photo.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Attach an image on 2026-12-04.
+  await page.getByRole('button', { name: 'Attach file or photo' }).click()
+  const attachDialog = page.getByRole('dialog', { name: 'Attach file or photo' })
+  await attachDialog.getByLabel('File or photo').setInputFiles({
+    name: 'desk.png',
+    mimeType: 'image/png',
+    buffer: original,
+  })
+  await attachDialog.getByRole('button', { name: 'Attach file', exact: true }).click()
+  await expect(attachDialog).toBeHidden()
+
+  // Go to 2026-12-02 and attach a PDF.
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await source.fill('# Diary 2026-12-02\n\nDay with receipt PDF.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Attach file or photo' }).click()
+  await attachDialog.getByLabel('File or photo').setInputFiles({
+    name: 'receipt.pdf',
+    mimeType: 'application/pdf',
+    buffer: tinyPdf(),
+  })
+  await attachDialog.getByRole('button', { name: 'Attach file', exact: true }).click()
+  await expect(attachDialog).toBeHidden()
+
+  // Navigate to 2026-12-01 (a different day in the same month).
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await source.fill('# Diary 2026-12-01\n\nNo media here.')
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  // Open Date Popover -> Media tab.
+  await page.getByRole('button', { name: /Journal date:/ }).click()
+  const popover = page.getByRole('dialog', { name: 'Choose journal date' })
+  await expect(popover.getByRole('tab', { name: 'Calendar' })).toBeVisible()
+  await expect(popover.getByRole('tab', { name: 'Entries' })).toBeVisible()
+  await popover.getByRole('tab', { name: 'Media' }).click()
+
+  const tiles = popover.locator('.media-tile')
+  await expect(tiles).toHaveCount(2)
+  await expect(tiles.nth(0)).toHaveAttribute('data-date', '2026-12-04')
+  await expect(tiles.nth(0)).toHaveAttribute('data-kind', 'image')
+  await expect.poll(() => tiles.nth(0).locator('img').evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(192)
+  await expect(tiles.nth(1)).toHaveAttribute('data-date', '2026-12-02')
+  await expect(tiles.nth(1)).toHaveAttribute('data-kind', 'file')
+  await expect(tiles.nth(1)).toContainText('PDF')
+
+  // Switching to an empty month shows a quiet empty state.
+  await popover.getByRole('button', { name: 'Previous month' }).click()
+  await expect(popover.getByText('No media in this month.')).toBeVisible()
+  await popover.getByRole('button', { name: 'Next month' }).click()
+  await expect(tiles).toHaveCount(2)
+
+  // Clicking the image opens Lightbox with "Open note" that jumps to 2026-12-04.
+  await tiles.nth(0).click()
+  await expect(popover).toBeHidden()
+  const lightbox = page.getByRole('dialog', { name: '2026-12-04_2302.png' })
+  await expect(lightbox.getByRole('img')).toBeVisible()
+  await lightbox.getByRole('button', { name: 'Open note' }).click()
+  await expect(lightbox).toBeHidden()
+  await expect(source).toContainText('Today with photo.')
+})

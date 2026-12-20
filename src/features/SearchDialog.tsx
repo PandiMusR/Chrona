@@ -5,7 +5,8 @@ import { fileName, messageFor } from '../storage/provider'
 import type { StoragePath } from '../storage/provider'
 import { dateObject } from '../workspace/dates'
 import type { Locale, Workspace } from '../workspace/dates'
-import type { NoteSearchHit, WorkspaceFiles } from '../workspace/workspace'
+import { normalizeTag } from '../workspace/markdown'
+import type { NoteSearchHit, TagCount, WorkspaceFiles } from '../workspace/workspace'
 
 function formatResultDate(date: string, locale: Locale) {
   const parsed = dateObject(date)
@@ -22,6 +23,7 @@ export function SearchDialog({
   locale,
   files,
   drafts,
+  initialTag,
   onSelect,
   onClose,
 }: {
@@ -30,11 +32,14 @@ export function SearchDialog({
   locale: Locale
   files: WorkspaceFiles
   drafts: ReadonlyMap<StoragePath, { date: string; source: string }>
+  initialTag?: string
   onSelect(hit: NoteSearchHit): void
   onClose(): void
 }) {
   const [query, setQuery] = useState('')
+  const [selectedTag, setSelectedTag] = useState<string | null>(() => (initialTag ? normalizeTag(initialTag) : null))
   const [scope, setScope] = useState<'month' | 'all'>('month')
+  const [discoveredTags, setDiscoveredTags] = useState<TagCount[]>([])
   const [hits, setHits] = useState<NoteSearchHit[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -52,8 +57,25 @@ export function SearchDialog({
   }, [activeIndex])
 
   useEffect(() => {
+    const controller = new AbortController()
+    void files.discoverTags({
+      workspace,
+      scope,
+      month,
+      drafts,
+      concurrency: 4,
+      signal: controller.signal,
+    }).then((found) => {
+      if (!controller.signal.aborted) setDiscoveredTags(found)
+    }).catch(() => {
+      if (!controller.signal.aborted) setDiscoveredTags([])
+    })
+    return () => controller.abort()
+  }, [scope, workspace, month, files, drafts])
+
+  useEffect(() => {
     const trimmed = query.trim()
-    if (!trimmed) {
+    if (!trimmed && !selectedTag) {
       setHits([])
       setLoading(false)
       setError('')
@@ -65,10 +87,12 @@ export function SearchDialog({
     setLoading(true)
     setError('')
 
+    const delay = trimmed ? 120 : 0
     const timer = window.setTimeout(() => {
       void files.searchNotes({
         workspace,
         query: trimmed,
+        tag: selectedTag ?? undefined,
         scope,
         month,
         drafts,
@@ -92,13 +116,13 @@ export function SearchDialog({
       }).finally(() => {
         if (!controller.signal.aborted) setLoading(false)
       })
-    }, 120)
+    }, delay)
 
     return () => {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query, scope, workspace, month, files, drafts])
+  }, [query, selectedTag, scope, workspace, month, files, drafts])
 
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'ArrowDown' && hits.length > 0) {
@@ -113,7 +137,11 @@ export function SearchDialog({
     }
   }
 
+  const trimmedQuery = query.trim()
   const activeDescendant = hits[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined
+  const visibleTags: TagCount[] = selectedTag && !discoveredTags.some((entry) => entry.tag === selectedTag)
+    ? [{ tag: selectedTag, count: 0 }, ...discoveredTags]
+    : discoveredTags
 
   return <Dialog title={`Search ${workspace}`} onClose={onClose}>
     <div className="search-dialog" onKeyDown={onKeyDown}>
@@ -135,6 +163,25 @@ export function SearchDialog({
         />
       </div>
 
+      {visibleTags.length > 0 && <div className="search-tags" role="group" aria-label="Filter by tag">
+        {visibleTags.map((entry) => {
+          const active = selectedTag === entry.tag
+          return <button
+            key={entry.tag}
+            type="button"
+            className="search-tag"
+            aria-pressed={active}
+            data-tag={entry.tag}
+            onClick={() => {
+              setSelectedTag((current) => (current === entry.tag ? null : entry.tag))
+              setActiveIndex(0)
+            }}>
+            <span>#{entry.tag}</span>
+            {entry.count > 0 && <span className="search-tag-count">{entry.count}</span>}
+          </button>
+        })}
+      </div>}
+
       <div className="search-toolbar">
         <div className="search-scope" role="group" aria-label="Search scope">
           <button type="button" aria-pressed={scope === 'month'} onClick={() => { setScope('month'); setActiveIndex(0) }}>
@@ -149,12 +196,20 @@ export function SearchDialog({
 
       <div className="search-results-region">
         {error ? <p className="search-empty status-error" role="alert">{error}</p> :
-          !query.trim() ? <p className="search-empty">
+          !trimmedQuery && !selectedTag ? <p className="search-empty">
             {scope === 'month' ? 'Type to search notes in this month.' : 'Type to search notes across all months.'}
           </p> :
           loading && hits.length === 0 ? <p className="search-empty" role="status">Searching notes…</p> :
           hits.length === 0 ? <p className="search-empty">
-            {scope === 'month' ? 'No matches in this month.' : 'No matching notes found.'}
+            {selectedTag
+              ? (trimmedQuery
+                ? (scope === 'month'
+                  ? `No matches for #${selectedTag} and “${trimmedQuery}” in this month.`
+                  : `No matches for #${selectedTag} and “${trimmedQuery}”.`)
+                : (scope === 'month'
+                  ? `No notes tagged #${selectedTag} in this month.`
+                  : `No notes tagged #${selectedTag}.`))
+              : (scope === 'month' ? 'No matches in this month.' : 'No matching notes found.')}
           </p> :
           <ul id={listboxId} className="search-results" role="listbox" aria-label="Search results">
             {hits.map((hit, index) => <li key={hit.path}>
@@ -176,7 +231,7 @@ export function SearchDialog({
                 </div>
                 <span className="search-result-snippet">
                   {hit.snippet.before}
-                  <mark>{hit.snippet.match}</mark>
+                  {hit.snippet.match && <mark>{hit.snippet.match}</mark>}
                   {hit.snippet.after}
                 </span>
               </button>

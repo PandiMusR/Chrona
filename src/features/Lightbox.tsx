@@ -2,21 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../app/Dialog'
 import { fileName, messageFor } from '../storage/provider'
 import type { FileSnapshot, Revision, StoragePath } from '../storage/provider'
+import { attachmentMimeType } from '../workspace/attachments'
 import { downloadBlob } from './download'
-
-const extensions: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-  avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon', heic: 'image/heic',
-  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4',
-  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
-  pdf: 'application/pdf', txt: 'text/plain', md: 'text/plain', csv: 'text/plain', log: 'text/plain',
-}
-
-function previewType(name: string, blob: Blob) {
-  const extension = name.split('.').at(-1)?.toLowerCase() ?? ''
-  if (Object.values(extensions).includes(blob.type)) return blob.type
-  return extensions[extension] ?? ''
-}
 
 function PdfPreview({ file }: { file: Blob }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -46,10 +33,11 @@ interface Props {
   path: StoragePath
   load(path: StoragePath, signal: AbortSignal): Promise<FileSnapshot>
   onClose(): void
-  onRemove(expected: Revision): Promise<void>
+  onOpenNote?(): void
+  onRemove?(expected: Revision): Promise<void>
 }
 
-export default function Lightbox({ path, load, onClose, onRemove }: Props) {
+export default function Lightbox({ path, load, onClose, onOpenNote, onRemove }: Props) {
   const [file, setFile] = useState<FileSnapshot>()
   const [url, setUrl] = useState('')
   const [text, setText] = useState('')
@@ -64,7 +52,7 @@ export default function Lightbox({ path, load, onClose, onRemove }: Props) {
     let objectUrl = ''
     void load(path, request.signal).then(async (snapshot) => {
       if (request.signal.aborted) return
-      const type = previewType(name, snapshot.bytes)
+      const type = attachmentMimeType(name, snapshot.bytes.type)
       if (type === 'text/plain' && snapshot.bytes.size <= 512 * 1024) {
         const value = await snapshot.bytes.text()
         if (!request.signal.aborted) setText(value)
@@ -80,7 +68,7 @@ export default function Lightbox({ path, load, onClose, onRemove }: Props) {
     }
   }, [path, load, name])
 
-  const type = file ? previewType(name, file.bytes) : ''
+  const type = file ? attachmentMimeType(name, file.bytes.type) : ''
   const isImage = type.startsWith('image/')
   return <Dialog title={name} onClose={onClose} wide busy={busy}>
     {error && <p role="alert" className="status-error">{error}</p>}
@@ -97,9 +85,10 @@ export default function Lightbox({ path, load, onClose, onRemove }: Props) {
       </div>
       <div className="dialog-actions">
         <span className="muted">{new Intl.NumberFormat().format(file.bytes.size)} bytes</span>
-        {isImage && !previewFailed && <button className="button" onClick={() => setZoomed(!zoomed)}>{zoomed ? 'Fit image' : 'Zoom in'}</button>}
-        <button className="button" onClick={() => downloadBlob(file.bytes, name)}>Download original</button>
-        {file.revision && <button className="button danger" disabled={busy} onClick={async () => {
+        {onOpenNote && <button type="button" className="button" onClick={onOpenNote}>Open note</button>}
+        {isImage && !previewFailed && <button type="button" className="button" onClick={() => setZoomed(!zoomed)}>{zoomed ? 'Fit image' : 'Zoom in'}</button>}
+        <button type="button" className="button" onClick={() => downloadBlob(file.bytes, name)}>Download original</button>
+        {onRemove && file.revision && <button type="button" className="button danger" disabled={busy} onClick={async () => {
           if (!file.revision || !window.confirm('Remove this attachment from the note?')) return
           setBusy(true)
           setError('')

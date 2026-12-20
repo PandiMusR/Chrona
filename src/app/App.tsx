@@ -21,7 +21,7 @@ import type { Preferences, Workspace } from '../workspace/dates'
 import { appendUnfinishedTasks, insertEntry, toggleTask } from '../workspace/markdown'
 import { NoteSession } from '../workspace/session'
 import { WorkspaceFiles } from '../workspace/workspace'
-import type { Note } from '../workspace/workspace'
+import type { MediaEntry, Note } from '../workspace/workspace'
 import { accountProfile, clearAccountWebDAV, preferDeviceWorkspace, prefersDeviceWorkspace, readServerAccount,
   saveAccountWebDAV } from './account'
 import { DateHeader } from './DateHeader'
@@ -69,7 +69,7 @@ function readPreferences(): Preferences {
   return defaultPreferences
 }
 
-function NoteScreen({ selection, session, paths, preferences, files, remote, chooseFile, onCopy, onDelete }: {
+function NoteScreen({ selection, session, paths, preferences, files, remote, chooseFile, onCopy, onDelete, onTag, onMediaChange }: {
   selection: Selection
   session: NoteSession
   paths: readonly StoragePath[]
@@ -79,6 +79,8 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
   chooseFile(path: StoragePath): void
   onCopy(note: Note): void
   onDelete(path: StoragePath): void
+  onTag(tag: string): void
+  onMediaChange(): void
 }) {
   const state = useSyncExternalStore(session.subscribe, session.snapshot)
   const [mode, setMode] = useState<'write' | 'read'>('write')
@@ -112,6 +114,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
     }))
     if (!added && session.snapshot().draft === before) throw new Error('Resolve the note’s save error before attaching this file.')
     setAttach(undefined)
+    if (added) onMediaChange()
     setNotice(added ? 'Attachment saved. Click the link to view it.' : '')
   }
 
@@ -122,6 +125,7 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
     })
     if (!removed) throw new Error('Resolve the note’s save error before removing this file.')
     setLightbox(undefined)
+    onMediaChange()
     setNotice(removed.cleanupError ? 'Link removed. The remote file was kept. ' + removed.cleanupError :
       removed.shared ? 'Link removed. Another note still uses the original file.' : 'Attachment removed.')
   }
@@ -212,10 +216,10 @@ function NoteScreen({ selection, session, paths, preferences, files, remote, cho
       {notice && <p className="note-notice" role="status">{notice}</p>}
       <Suspense fallback={<p className="editor-loading" role="status">Opening editor…</p>}>
         <MarkdownEditor ref={editor} value={state.draft} onChange={(value, immediate) => session.edit(value, immediate)}
-          notePath={state.note.path} onAttachment={(path) => { setNotice(''); setLightbox(path) }}
+          notePath={state.note.path} onAttachment={(path) => { setNotice(''); setLightbox(path) }} onTag={onTag}
           disabled={disabled} hidden={mode !== 'write'} cursor={cursor} onAttachFile={(file) => setAttach({ file })} />
         {mode === 'read' && <MarkdownPreview source={state.draft} path={state.note.path} disabled={disabled}
-          onAttachment={(path) => { setNotice(''); setLightbox(path) }}
+          onAttachment={(path) => { setNotice(''); setLightbox(path) }} onTag={onTag}
           onToggle={(rendered, offset, checked) => {
             if (session.snapshot().draft === rendered) session.edit(toggleTask(rendered, offset, checked), true)
           }} />}
@@ -251,6 +255,8 @@ export function App() {
   const [monthCacheVersion, setMonthCacheVersion] = useState(0)
   const [settings, setSettings] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [searchTag, setSearchTag] = useState<string>()
+  const [mediaLightbox, setMediaLightbox] = useState<MediaEntry>()
   const [initialMode, setInitialMode] = useState<StorageMode>()
   const [updateError, setUpdateError] = useState('')
   const [connection, setConnection] = useState<WebDAVConnection>()
@@ -260,6 +266,16 @@ export function App() {
   const [files, setFiles] = useState(localFiles)
   const loadMonthDates = useCallback((month: string, signal: AbortSignal) =>
     files.listMonthDates(selection.workspace, month, signal), [files, selection.workspace])
+  const loadMonthAttachments = useCallback((month: string, signal: AbortSignal) =>
+    files.listMonthAttachments(selection.workspace, month, signal), [files, selection.workspace])
+  const loadAttachment = useCallback((path: StoragePath, signal: AbortSignal) =>
+    files.readAttachment(path, signal), [files])
+  const openTagSearch = useCallback((tag: string) => {
+    setSettings(false)
+    setMediaLightbox(undefined)
+    setSearchTag(tag)
+    setSearchOpen(true)
+  }, [])
   const [storageReady, setStorageReady] = useState(false)
   const [onboarding, setOnboarding] = useState<'choose' | 'reconnect'>()
   const [ingressSignIn, setIngressSignIn] = useState(false)
@@ -382,6 +398,7 @@ export function App() {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setSettings(false)
+        setSearchTag(undefined)
         setSearchOpen(true)
       }
     }
@@ -558,7 +575,7 @@ export function App() {
       </nav>
       <div className="masthead-actions">
         {!onboarding && <button type="button" className="icon-button search-button" aria-label="Search notes"
-          title="Search notes (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" /></button>}
+          title="Search notes (Ctrl+K)" onClick={() => { setSearchTag(undefined); setSearchOpen(true) }}><Icon name="search" /></button>}
         <button type="button" className="icon-button settings-button" aria-label="Settings" title="Settings"
           onClick={() => openSettings()}><Icon name="settings" /><span>Settings</span></button>
       </div>
@@ -571,9 +588,11 @@ export function App() {
         } else openSettings(mode)
       }} /> : <>
       <DateHeader date={selection.date} today={today} locale={preferences.locale} workspace={selection.workspace}
-        loadMonthDates={loadMonthDates} cacheVersion={refresh + monthCacheVersion}
+        loadMonthDates={loadMonthDates} loadMonthAttachments={loadMonthAttachments} loadAttachment={loadAttachment}
+        cacheVersion={refresh + monthCacheVersion}
         onDate={(date) => navigate({ ...selection, date, path: undefined })}
-        onToday={() => navigate({ ...selection, date: dateAt(preferences.timeZone), path: undefined })} />
+        onToday={() => navigate({ ...selection, date: dateAt(preferences.timeZone), path: undefined })}
+        onOpenMedia={(entry) => setMediaLightbox(entry)} />
       {pwa.updateReady && <div className="update-bar" role="status">
         <span>{updateError || 'An app update is ready.'}</span>
         <button className="button" onClick={async () => {
@@ -604,7 +623,9 @@ export function App() {
         onDelete={(path) => {
           sessions.current.delete(path)
           setSelection({ ...selection, path: undefined })
-        }} /> : <p className="muted" role="status">Opening note…</p>}
+        }}
+        onTag={openTagSearch}
+        onMediaChange={() => setMonthCacheVersion((count) => count + 1)} /> : <p className="muted" role="status">Opening note…</p>}
       </>}
     </main>
     {settings && <Suspense fallback={<p className="note-notice" role="status">Opening settings…</p>}>
@@ -623,17 +644,35 @@ export function App() {
         }} requestInstall={pwa.requestInstall}
         onChronaSignOut={ingressSignIn ? signOutOfChrona : undefined} />
     </Suspense>}
+    {mediaLightbox && <Suspense fallback={<p className="note-notice" role="status">Opening attachment…</p>}>
+      <Lightbox
+        key={mediaLightbox.path}
+        path={mediaLightbox.path}
+        load={loadAttachment}
+        onClose={() => setMediaLightbox(undefined)}
+        onOpenNote={mediaLightbox.date ? () => {
+          const targetDate = mediaLightbox.date!
+          setMediaLightbox(undefined)
+          navigate({ workspace: selection.workspace, date: targetDate, path: undefined })
+        } : undefined}
+      />
+    </Suspense>}
     {searchOpen && !onboarding && <SearchDialog
       workspace={selection.workspace}
       month={selection.date.slice(0, 7)}
       locale={preferences.locale}
       files={files}
       drafts={searchDrafts}
+      initialTag={searchTag}
       onSelect={(hit) => {
         setSearchOpen(false)
+        setSearchTag(undefined)
         navigate({ workspace: selection.workspace, date: hit.date, path: hit.path })
       }}
-      onClose={() => setSearchOpen(false)}
+      onClose={() => {
+        setSearchOpen(false)
+        setSearchTag(undefined)
+      }}
     />}
   </div>
 }

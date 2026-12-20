@@ -5,7 +5,13 @@ import { useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import type { Ref } from 'react'
 import { attachmentTransferHandlers } from '../features/attachment-input'
 import type { StoragePath } from '../storage/provider'
-import { attachmentHandlerFacet, attachmentNotePath, immediateEdit, markdownPresentation } from './markdownPresentation'
+import {
+  attachmentHandlerFacet,
+  attachmentNotePath,
+  immediateEdit,
+  markdownPresentation,
+  tagHandlerFacet,
+} from './markdownPresentation'
 
 const externalEdit = Annotation.define<boolean>()
 const formats = {
@@ -28,20 +34,23 @@ interface Props {
   onAttachFile(file: File): void
   notePath?: StoragePath
   onAttachment?(path: StoragePath): void
+  onTag?(tag: string): void
   disabled: boolean
   hidden: boolean
   cursor: { position: number } | undefined
   ref?: Ref<EditorCommands>
 }
 
-export function MarkdownEditor({ value, onChange, onAttachFile, notePath, onAttachment, disabled, hidden, cursor, ref }: Props) {
+export function MarkdownEditor({ value, onChange, onAttachFile, notePath, onAttachment, onTag, disabled, hidden, cursor, ref }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const editable = useRef(new Compartment())
   const notePathCompartment = useRef(new Compartment())
   const appliedCursor = useRef<Props['cursor']>(undefined)
-  const latest = useRef({ value, onChange, onAttachment, disabled })
-  useLayoutEffect(() => { latest.current = { value, onChange, onAttachment, disabled } }, [value, onChange, onAttachment, disabled])
+  const latest = useRef({ value, onChange, onAttachment, onTag, disabled })
+  useLayoutEffect(() => {
+    latest.current = { value, onChange, onAttachment, onTag, disabled }
+  }, [value, onChange, onAttachment, onTag, disabled])
 
   useLayoutEffect(() => {
     if (!host.current) return
@@ -55,6 +64,7 @@ export function MarkdownEditor({ value, onChange, onAttachFile, notePath, onAtta
           markdown({ base: markdownLanguage }),
           notePathCompartment.current.of(attachmentNotePath.of(notePath)),
           attachmentHandlerFacet.of((path) => latest.current.onAttachment?.(path)),
+          tagHandlerFacet.of((tag) => latest.current.onTag?.(tag)),
           markdownPresentation,
           EditorView.lineWrapping,
           editable.current.of(EditorView.editable.of(!disabled)),

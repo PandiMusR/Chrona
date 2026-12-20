@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { attachmentPath, annotateTasks } from '../workspace/markdown'
+import { annotateTags, annotateTasks, attachmentPath, normalizeTag } from '../workspace/markdown'
 import type { StoragePath } from '../storage/provider'
 
 const TaskOffset = createContext<number | null>(null)
@@ -24,9 +24,10 @@ interface Props {
   disabled: boolean
   onToggle(source: string, offset: number, checked: boolean): void
   onAttachment(path: StoragePath): void
+  onTag?(tag: string): void
 }
 
-export function MarkdownPreview({ source, path, disabled, onToggle, onAttachment }: Props) {
+export function MarkdownPreview({ source, path, disabled, onToggle, onAttachment, onTag }: Props) {
   function linkTo(url: string | undefined, children: React.ReactNode) {
     const stored = url ? attachmentPath(path, url) : null
     if (stored) {
@@ -45,13 +46,22 @@ export function MarkdownPreview({ source, path, disabled, onToggle, onAttachment
     input({ type, checked }) {
       return type === 'checkbox' ? <TaskCheckbox checked={!!checked} /> : null
     },
+    button({ node, children, ...props }) {
+      const rawTag = node?.properties.dataTag ?? node?.properties['data-tag']
+      const tag = typeof rawTag === 'string' ? normalizeTag(rawTag) : null
+      if (tag && onTag) {
+        return <button {...props} type="button" className="md-tag" data-tag={tag}
+          onClick={(event) => { event.preventDefault(); onTag(tag) }}>{children}</button>
+      }
+      return <button {...props} type="button">{children}</button>
+    },
     a({ href, children }) { return linkTo(href, children) },
     img({ src, alt }) { return linkTo(src, alt || 'Open image') },
     table({ children }) { return <div className="table-scroll"><table>{children}</table></div> },
   }
   return <div className="markdown-preview" aria-label="Read note">
     <PreviewActions.Provider value={{ disabled, onToggle: (offset, checked) => onToggle(source, offset, checked) }}>
-      <ReactMarkdown skipHtml components={components} remarkPlugins={[remarkGfm, annotateTasks]}>{source}</ReactMarkdown>
+      <ReactMarkdown skipHtml components={components} remarkPlugins={[remarkGfm, annotateTasks, annotateTags]}>{source}</ReactMarkdown>
     </PreviewActions.Provider>
   </div>
 }
